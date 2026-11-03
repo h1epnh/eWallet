@@ -1,11 +1,13 @@
-package com.ewalletlab.luckymoneyservice;
+package com.ewalletlab.luckymoneyservice.service;
 
 import com.ewalletlab.luckymoneyservice.domain.GiftCardStatus;
 import com.ewalletlab.luckymoneyservice.domain.GiftCardTransfer;
 import com.ewalletlab.luckymoneyservice.repository.GiftCardTransferRepository;
-import com.ewalletlab.luckymoneyservice.service.GiftCardService;
-import com.ewalletlab.luckymoneyservice.service.UserServiceClient;
-import com.ewalletlab.luckymoneyservice.service.WalletServiceClient;
+import com.ewalletlab.luckymoneyservice.repository.LuckyMoneyRepository;
+import com.ewalletlab.luckymoneyservice.repository.OutboxEventRepository;
+import com.ewalletlab.luckymoneyservice.domain.OutboxEvent;
+import com.ewalletlab.luckymoneyservice.domain.OutboxEventType;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ewalletlab.luckymoneyservice.web.dto.SendGiftCardRequestDto;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,13 +29,17 @@ class GiftCardServiceTests {
     private UserServiceClient userServiceClient;
     private WalletServiceClient walletServiceClient;
     private GiftCardService giftCardService;
+    private OutboxEventRepository outboxRepository;
 
     @BeforeEach
     void setup() {
         repository = mock(GiftCardTransferRepository.class);
         userServiceClient = mock(UserServiceClient.class);
         walletServiceClient = mock(WalletServiceClient.class);
-        giftCardService = new GiftCardService(repository, userServiceClient, walletServiceClient);
+        outboxRepository = mock(OutboxEventRepository.class);
+        LuckyMoneyMutationExecutor executor = new LuckyMoneyMutationExecutor(
+            mock(LuckyMoneyRepository.class), repository, outboxRepository, new ObjectMapper());
+        giftCardService = new GiftCardService(repository, userServiceClient, walletServiceClient, executor);
     }
 
     @Test
@@ -74,8 +80,13 @@ class GiftCardServiceTests {
         assertEquals(GiftCardStatus.SENT, card.getStatus());
         assertEquals(new BigDecimal("50000"), card.getAmount());
 
-        verify(walletServiceClient, times(1)).debit(eq(senderId), eq(new BigDecimal("50000")), eq("TRANSFER_OUT"), anyString(), anyString());
-        verify(walletServiceClient, times(1)).credit(eq(recipientId), eq(new BigDecimal("50000")), eq("TRANSFER_IN"), anyString(), anyString());
+        verify(walletServiceClient, times(1)).debit(eq(senderId), eq(new BigDecimal("50000")), eq("TRANSFER_OUT"), anyString(), anyString(), anyString());
+        // Issue #56: the recipient credit is NOT called inline any more — it is an outbox row written with the card.
+        verify(walletServiceClient, never()).credit(any(), any(), anyString(), anyString(), anyString());
+        verify(walletServiceClient, never()).credit(any(), any(), anyString(), anyString(), anyString(), anyString());
+        org.mockito.ArgumentCaptor<OutboxEvent> cap = org.mockito.ArgumentCaptor.forClass(OutboxEvent.class);
+        verify(outboxRepository).save(cap.capture());
+        assertEquals(OutboxEventType.GIFT_CARD_CREDIT_RECIPIENT, cap.getValue().getEventType());
     }
 
     @Test
