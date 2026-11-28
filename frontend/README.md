@@ -20,7 +20,7 @@ packages/session/     session storage + the useSession hook (shell-owned)
 
 ```bash
 # 1. Backend (from repo root)
-cd engineering/backend/projects/ewallet-lab && docker compose up --build
+cd backend && docker compose up --build
 
 # 2. Frontend (this directory)
 npm install

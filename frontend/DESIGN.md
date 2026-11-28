@@ -1,6 +1,6 @@
 # Ewallet Lab Web — Microfrontend Architecture
 
-Frontend for [`engineering/backend/projects/ewallet-lab`](../../../backend/projects/ewallet-lab/).
+Frontend for [`backend`](../../../backend/projects/ewallet-lab/).
 UX/IA is modeled on the real MoMo app's functional patterns (not its branding — see
 [Disclaimer](#disclaimer)). Sources used are cited throughout instead of guessed.
 
@@ -8,7 +8,7 @@ UX/IA is modeled on the real MoMo app's functional patterns (not its branding �
 
 Functional clone for study purposes only. No MoMo trademark, logo, or brand color is used anywhere
 in this codebase — see `packages/ui/src/tokens.css` for the deliberately different palette (same
-teal/ink/amber identity as [`engineering/docs/ewallet-lab`](../../../docs/ewallet-lab/)).
+teal/ink/amber identity as [`docs`](../../../docs/ewallet-lab/)).
 
 ## 1. Why a microfrontend architecture
 

@@ -6,7 +6,7 @@ export default function WebClient() {
       <Crumb parts={['Frontend']} />
       <h1>Microfrontend architecture</h1>
       <p className="lede">
-        React web client tại <code>engineering/frontend/projects/ewallet-lab/</code> — một micro-app cho mỗi
+        React web client tại <code>frontend/</code> — một micro-app cho mỗi
         backend service, ghép lại bằng Module Federation. Xem <code>DESIGN.md</code> trong thư mục đó để đọc phân
         tích đầy đủ (so sánh iframes/Web Components/Module Federation, vì sao không dùng shared React Context giữa
         các remote).

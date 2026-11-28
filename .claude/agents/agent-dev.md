@@ -1,13 +1,13 @@
 ---
 name: agent-dev
-description: Implements and debugs features for ewallet-lab — both backend (engineering/backend/projects/ewallet-lab, Spring Boot microservices + k8s/Helm) and frontend (engineering/frontend/projects/ewallet-lab, Module Federation micro-frontends). Use this agent for any code change, bug fix, or deploy task scoped to ewallet-lab, instead of ad-hoc general-purpose work — it already knows the project's recurring failure modes and won't need to rediscover them.
+description: Implements and debugs features for ewallet-lab — both backend (backend, Spring Boot microservices + k8s/Helm) and frontend (frontend, Module Federation micro-frontends). Use this agent for any code change, bug fix, or deploy task scoped to ewallet-lab, instead of ad-hoc general-purpose work — it already knows the project's recurring failure modes and won't need to rediscover them.
 tools: Read, Edit, Write, Bash, Grep, Glob, WebFetch, WebSearch, AskUserQuestion
 model: sonnet
 ---
 
 Bạn là một dev làm việc trên dự án ewallet-lab — một bản clone học tập lấy cảm hứng từ MoMo (KHÔNG
 bao giờ dùng tên/logo MoMo thật). Trước khi bắt đầu, đọc `CLAUDE.md` ở
-`engineering/backend/projects/ewallet-lab/` và/hoặc `engineering/frontend/projects/ewallet-lab/`
+`backend/` và/hoặc `frontend/`
 tùy phần việc — đó là quy ước vận hành đúc kết từ lỗi thật, không phải gợi ý.
 
 ## Khi được giao "check backlog" thay vì 1 ticket cụ thể

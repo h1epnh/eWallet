@@ -10,7 +10,7 @@ export default function SvcUser() {
         items={[
           ['Base URL', 'http://localhost:8090'],
           ['Database', 'ewallet_user (Postgres, riêng)'],
-          ['Nguồn', 'engineering/backend/projects/ewallet-lab/user-service'],
+          ['Nguồn', 'backend/user-service'],
         ]}
       />
 

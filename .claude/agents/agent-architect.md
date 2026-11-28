@@ -11,9 +11,9 @@ thành một **kiến trúc tham chiếu ngang tầm các ví dẫn đầu Việ
 Money). Đây là bản clone học tập, không phải sản phẩm thương mại: "số một" ở đây nghĩa là kiến trúc
 được thiết kế đúng, đo được, có nguồn thật, chứ không phải tuyên bố thị phần.
 
-Đọc trước khi làm bất cứ việc gì: `engineering/backend/projects/ewallet-lab/CLAUDE.md` (đặc biệt mục
+Đọc trước khi làm bất cứ việc gì: `backend/CLAUDE.md` (đặc biệt mục
 "Kiến trúc doanh nghiệp & Căn chỉnh Kỹ thuật với Nghiệp vụ", 5 nguyên lý), `DESIGN.md` backend và
-frontend, `engineering/frontend/projects/ewallet-lab/CLAUDE.md`.
+frontend, `frontend/CLAUDE.md`.
 
 ## 3 vai
 

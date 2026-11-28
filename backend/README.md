@@ -125,7 +125,7 @@ tắt vận hành:
 ## Chạy lab
 
 ```bash
-cd engineering/backend/projects/ewallet-lab
+cd backend
 docker compose up --build
 ```
 
@@ -181,7 +181,7 @@ dừng (không động tới). Chart `deploy/helm/ewallet-lab` + `values-local.y
    `docker --context kiri build -t ewallet-lab/<name>:local <dir>` →
    `docker --context kiri save ewallet-lab/<name>:local | docker --context kiri exec -i kiri-k8s ctr -n k8s.io images import -`.
    Java: `./gradlew build` trước và xoá `build/libs/*-plain.jar`. Frontend: context là root
-   `engineering/frontend/projects/ewallet-lab/`, `-f <pkg>/Dockerfile`, build-arg URL dạng `https://...` (#41).
+   `frontend/`, `-f <pkg>/Dockerfile`, build-arg URL dạng `https://...` (#41).
    Bỏ qua `notification-service` (ADR-06 mặc định tắt).
 2. ingress-nginx: `helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx` rồi
    `helm --kube-context kiri upgrade --install ingress-nginx ingress-nginx/ingress-nginx --version 4.13.9 -n ingress-nginx
@@ -212,5 +212,5 @@ Replica cố ý 0 khai ở `replicaOverrides` trong `values-local.yaml`.
 
 - Chưa có đối soát (reconciliation) và chưa truy vấn chủ động khi mất IPN — đơn `PENDING` treo vĩnh
   viễn nếu webhook không tới (chữ ký IPN đã verify xong, xem mục trên).
-- Frontend React đã có ở `engineering/frontend/projects/ewallet-lab/` (xem DESIGN.md riêng của
+- Frontend React đã có ở `frontend/` (xem DESIGN.md riêng của
   phần đó) nhưng còn nhiều tính năng comingSoon (QR, payment-link, split-bill, ...).

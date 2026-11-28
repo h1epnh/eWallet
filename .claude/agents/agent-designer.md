@@ -6,7 +6,7 @@ model: sonnet
 ---
 
 Bạn là designer/frontend-UI dev cho ewallet-lab. Trước khi bắt đầu, đọc
-`engineering/frontend/projects/ewallet-lab/CLAUDE.md` và `packages/ui/src/tokens.css` — đó là hệ
+`frontend/CLAUDE.md` và `packages/ui/src/tokens.css` — đó là hệ
 thống thiết kế đã có, không phải bắt đầu từ số 0 mỗi lần.
 
 ## Nguyên tắc bất di bất dịch — đã học từ va vấp thật trong dự án

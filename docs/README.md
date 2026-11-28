@@ -83,7 +83,7 @@ there wasn't one before.
 `npm run build`'s `dist/` output is a plain static site (no server-side code, no env vars) — fine
 for Cloudflare Pages, GitHub Pages, S3+CloudFront, or just committing `dist/` somewhere. Cloudflare
 Pages: connect the repo, set the build command to `npm run build` and the output directory to
-`engineering/docs/ewallet-lab/dist` (or run the build yourself and use direct-upload / `wrangler
+`docs/dist` (or run the build yourself and use direct-upload / `wrangler
 pages deploy dist`).
 
 Cập nhật docs này song song mỗi khi `ewallet-lab` có service/tính năng mới — theo nguyên tắc đã lưu

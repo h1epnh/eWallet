@@ -42,7 +42,7 @@ export const http = {
 
 /**
  * Base URLs for each backend service, overridable per-deployment via Vite env
- * vars. Defaults match engineering/backend/projects/ewallet-lab/docker-compose.yml
+ * vars. Defaults match backend/docker-compose.yml
  * host port mappings.
  */
 export const API_BASE = {

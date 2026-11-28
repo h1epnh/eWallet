@@ -9,7 +9,7 @@ export default function DeployK8s() {
         Toàn bộ 12 service (6 backend + 6 frontend micro-app), cộng 3 hạ tầng (Postgres, Kafka, Zookeeper) — 15
         Deployment tổng cộng — chạy trên minikube, đóng gói bằng Helm, thiết kế để
         chuyển sang EKS thật chỉ bằng cách đổi values file — xem <code>deploy/helm/ewallet-lab/</code> trong{' '}
-        <code>engineering/backend/projects/ewallet-lab/</code>.
+        <code>backend/</code>.
       </p>
 
       <Note kind="warn" icon="!">

@@ -1,4 +1,4 @@
-# Build context is the monorepo root (engineering/frontend/projects/ewallet-lab/), not this
+# Build context is the monorepo root (frontend/), not this
 # directory — npm workspaces needs the whole tree to resolve @ewallet-lab/* deps.
 # docker build -f shell/Dockerfile \
 #   --build-arg MFE_AUTH_ENTRY_URL=https://mfe-auth.ewallet-lab.local/remoteEntry.js \
