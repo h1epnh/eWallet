@@ -173,7 +173,7 @@ export default function FamilyWallet({ session, onBack }: { session: Session; on
       )}
 
       <p style={{ fontSize: 11.5, color: 'var(--el-faint)', margin: '14px 2px' }}>
-        Ý tưởng lấy từ đối thủ VNPay, KHÔNG PHẢI MoMo — MVP của lab này khác VNPay thật ở chỗ thành
+        Ý tưởng lấy từ đối thủ VNPay — MVP của lab này khác VNPay thật ở chỗ thành
         viên vẫn phải tự đăng ký tài khoản Ewallet Lab trước, không có "mở ví hộ" thật.
       </p>
     </Screen>

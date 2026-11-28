@@ -199,7 +199,7 @@ export function NapRut({
             lineHeight: 1.5,
           }}
         >
-          💡 <strong>Chính sách rút tiền Merchant:</strong> Miễn phí hạn mức 30.000.000đ/tháng dương lịch; vượt hạn mức tính phí 0,5% trên phần rút vượt (chính sách MoMo 20/09/2023). Mô phỏng phục vụ học tập.
+          💡 <strong>Chính sách rút tiền Merchant:</strong> Miễn phí hạn mức 30.000.000đ/tháng dương lịch; vượt hạn mức tính phí 0,5% trên phần rút vượt (chính sách ví điện tử thật ngày 20/09/2023). Mô phỏng phục vụ học tập.
         </div>
       )}
 

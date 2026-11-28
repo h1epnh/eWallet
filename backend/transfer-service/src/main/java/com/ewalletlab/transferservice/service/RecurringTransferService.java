@@ -163,7 +163,10 @@ public class RecurringTransferService {
                     transfer.getSenderId(),
                     transfer.getRecipientPhone(),
                     transfer.getAmount(),
-                    false
+                    false,
+                    null,
+                    null,
+                    "recurring:" + transfer.getId() + ":" + today
                 ));
 
                 RecurringTransferLog successLog = recurringTransferLogRepository.save(new RecurringTransferLog(

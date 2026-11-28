@@ -68,7 +68,7 @@ class TransferServiceTests {
         assertNull(res.greetingCardTheme());
         assertNull(res.greetingMessage());
 
-        verify(walletServiceClient).credit(eq(toUserId), eq(amount), eq("TRANSFER_IN"), eq(fromUserId.toString()), eq("Nhận tiền chuyển khoản"));
+        verify(walletServiceClient).credit(eq(toUserId), eq(amount), eq("TRANSFER_IN"), eq(fromUserId.toString()), eq("Nhận tiền chuyển khoản"), isNull());
     }
 
     @Test
@@ -100,7 +100,8 @@ class TransferServiceTests {
             eq(amount),
             eq("TRANSFER_IN"),
             eq(fromUserId.toString()),
-            eq("Nhận tiền kèm thiệp [BIRTHDAY]: Chúc mừng sinh nhật tuổi mới rực rỡ nhé!")
+            eq("Nhận tiền kèm thiệp [BIRTHDAY]: Chúc mừng sinh nhật tuổi mới rực rỡ nhé!"),
+            isNull()
         );
     }
 
@@ -154,6 +155,6 @@ class TransferServiceTests {
         assertNotNull(res);
 
         verify(walletServiceClient).debit(eq(fromUserId), eq(amount), eq(toUserId.toString()), contains("Chuyển tiền cho"), eq(false), eq(idempotencyKey));
-        verify(walletServiceClient).credit(eq(toUserId), eq(amount), eq("TRANSFER_IN"), eq(fromUserId.toString()), anyString());
+        verify(walletServiceClient).credit(eq(toUserId), eq(amount), eq("TRANSFER_IN"), eq(fromUserId.toString()), anyString(), eq(idempotencyKey + ":credit"), eq(idempotencyKey), eq("CREDIT"));
     }
 }

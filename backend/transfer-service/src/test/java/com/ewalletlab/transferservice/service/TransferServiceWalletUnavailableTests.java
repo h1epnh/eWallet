@@ -36,7 +36,8 @@ class TransferServiceWalletUnavailableTests {
 
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, ex.getStatusCode());
         assertTrue(ex.getReason().contains("thử lại sau"));
-        verify(wallet, never()).credit(any(), any(), anyString(), anyString(), anyString()); // no credit, no refund
+        verify(wallet, never()).credit(any(), any(), anyString(), anyString(), anyString(), any());
+        verify(wallet, never()).credit(any(), any(), anyString(), anyString(), anyString(), any(), any(), any()); // no credit, no refund
         verifyNoInteractions(payees);
     }
 
@@ -51,6 +52,7 @@ class TransferServiceWalletUnavailableTests {
 
         assertThrows(HttpServerErrorException.class, () ->
             service.transfer(new TransferRequestDto(UUID.randomUUID(), "0987654321", new BigDecimal("10000"), false)));
-        verify(wallet, never()).credit(any(), any(), anyString(), anyString(), anyString());
+        verify(wallet, never()).credit(any(), any(), anyString(), anyString(), anyString(), any());
+        verify(wallet, never()).credit(any(), any(), anyString(), anyString(), anyString(), any(), any(), any());
     }
 }

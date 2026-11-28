@@ -167,4 +167,43 @@ class WithdrawalServiceTests {
         assertEquals(new BigDecimal("4950000"), response.balance());
         assertEquals(new BigDecimal("45000000"), tracker.getCumulativeWithdrawn());
     }
+
+    @Test
+    @DisplayName("#61: 100 lần rút 99đ khi đã vượt hạn mức -> tổng phí = round(0,5% x 9.900) = 50, không còn 0")
+    void testSmallWithdrawalsCannotDodgeFee() {
+        when(linkedBankAccountRepository.findByUserId(userId))
+            .thenReturn(List.of(new LinkedBankAccount(userId, "VCB", "1234567890")));
+        when(userServiceClient.getMerchantByUserId(userId))
+            .thenReturn(Optional.of(new UserServiceClient.MerchantDto(UUID.randomUUID(), userId, "Shop A", "Retail", "qr")));
+        MerchantWithdrawalTracker tracker = new MerchantWithdrawalTracker(userId, currentYearMonth, new BigDecimal("30000000"));
+        when(trackerRepository.findWithLockByUserIdAndYearMonth(userId, currentYearMonth)).thenReturn(Optional.of(tracker));
+        when(walletServiceClient.getBalance(userId)).thenReturn(new BigDecimal("1000000"));
+        when(walletServiceClient.debit(any(), any(), any(), any(), anyBoolean()))
+            .thenReturn(new WalletServiceClient.DebitResult(userId, new BigDecimal("1000000")));
+
+        BigDecimal totalFee = BigDecimal.ZERO;
+        for (int i = 0; i < 100; i++) {
+            totalFee = totalFee.add(withdrawalService.processWithdrawal(
+                new WithdrawalRequestDto(userId, new BigDecimal("99"), false)).fee());
+        }
+        assertEquals(0, new BigDecimal("50").compareTo(totalFee));
+        assertEquals(0, new BigDecimal("30009900").compareTo(tracker.getCumulativeWithdrawn()));
+    }
+
+    @Test
+    @DisplayName("#61: biên làm tròn trên tổng tích luỹ: 99 -> 0, 99,99 -> 0, 100 -> 1, 198 -> 1, 9.900 -> 50")
+    void testBoundaryAmountsCumulativeFee() {
+        BigDecimal base = new BigDecimal("30000000");
+        assertFeeDue("0", base);
+        assertFeeDue("0", base.add(new BigDecimal("99")));
+        assertFeeDue("0", base.add(new BigDecimal("99.99")));
+        assertFeeDue("1", base.add(new BigDecimal("100")));
+        assertFeeDue("1", base.add(new BigDecimal("198")));
+        assertFeeDue("50", base.add(new BigDecimal("9900")));
+        assertFeeDue("0", new BigDecimal("29999999"));
+    }
+
+    private static void assertFeeDue(String expected, BigDecimal cumulative) {
+        assertEquals(0, new BigDecimal(expected).compareTo(WithdrawalService.feeDue(cumulative)), "cumulative=" + cumulative);
+    }
 }

@@ -156,7 +156,7 @@ export default function SavingsPocket({ session, onBack }: { session: Session; o
 
           <p style={{ fontSize: 11.5, color: 'var(--el-faint)', margin: '4px 2px' }}>
             Lãi suất trên là MÔ PHỎNG cho mục đích học tập — không có quỹ đầu tư/ngân hàng lưu ký thật đứng sau,
-            khác thực tế MoMo/ZaloPay có đối tác quỹ/ngân hàng thật.
+            khác thực tế các ví điện tử lớn có đối tác quỹ/ngân hàng thật.
           </p>
         </>
       )}

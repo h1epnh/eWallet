@@ -1,6 +1,6 @@
-# minikube profile — overrides values.yaml for local dev. Images are expected to already
-# be built into minikube's own Docker daemon (`eval $(minikube docker-env)` before `docker
-# build`), hence pullPolicy Never: nothing is ever pulled from a registry locally.
+# Local profile (Kiri k8s since 2026-11-24; minikube kept only as a stopped backup) — overrides values.yaml.
+# Images are built with `docker --context kiri build` and imported into k3s's containerd
+# (`ctr -n k8s.io images import`), hence pullPolicy Never: nothing is ever pulled from a registry locally.
 image:
   registry: ""
   pullPolicy: Never
@@ -17,13 +17,45 @@ ingress:
 # running unattended for weeks can approach the SQS free-tier request quota on their own. Scale to
 # 1 only while actively testing: `kubectl -n ewallet-lab scale deploy/notification-service --replicas=1`,
 # then back to 0 when done (`--replicas=0`).
+# Operator 2026-11-28: only pods for issues in progress (#137 wallet/transfer, #135 lucky-money)
+# stay up; set an entry back to 1 (or delete it) when its issue becomes active again.
 replicaOverrides:
+  lucky-money-service: 0
+  transfer-service: 0
+  bill-payment-service: 0
+  bnpl-service: 0
+  family-wallet-service: 0
+  fund-service: 0
+  investment-fund-service: 0
+  loyalty-service: 0
+  payment-request-service: 0
+  topup-service: 0
   mock-bank-gateway: 0
-  mfe-bill-payment: 0
+  shell: 0
+  mfe-auth: 0
+  mfe-wallet: 0
   mfe-topup: 0
+  mfe-transfer: 0
+  mfe-bill-payment: 0
 
 # Issue #131 (ADR-06 phương án B): SNS/SQS notification layer OFF on the local cluster. Keep false
 # unless the operator explicitly decides to run against real AWS.
 notify:
   sns:
     enabled: false
+
+# Kiri k8s (2 CPUs / 7.8 GiB node, 2026-11-24): with the #53 requests the node's CPU requests hit 99%
+# (1990m of 2000m, kube-system + ingress-nginx included) and wallet-service/topup-service stayed Pending
+# ("Insufficient cpu"). CPU requests (not limits, not memory) of the 10 small JVMs lowered 50m -> 25m, which
+# frees 250m. They stay Burstable with no CPU limit; actual usage is ~idle. Memory requests/limits unchanged.
+resources:
+  user-service: { requests: { cpu: 25m } }
+  transfer-service: { requests: { cpu: 25m } }
+  bill-payment-service: { requests: { cpu: 25m } }
+  bnpl-service: { requests: { cpu: 25m } }
+  family-wallet-service: { requests: { cpu: 25m } }
+  fund-service: { requests: { cpu: 25m } }
+  investment-fund-service: { requests: { cpu: 25m } }
+  loyalty-service: { requests: { cpu: 25m } }
+  lucky-money-service: { requests: { cpu: 25m } }
+  payment-request-service: { requests: { cpu: 25m } }

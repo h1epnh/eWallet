@@ -52,6 +52,18 @@ public class WalletServiceClient {
         return adjust(userId, "credit", amount, type, reference, note, idempotencyKey);
     }
 
+    /** True if the user's wallet holds a ledger row with this key (wallet-service by-key endpoint, #137):
+     * 200 = true, 404 = false, anything else throws (never a guess). */
+    public boolean hasTransactionWithKey(UUID userId, String idempotencyKey) {
+        try {
+            restClient.get().uri("/wallets/{userId}/transactions/by-key/{key}", userId, idempotencyKey)
+                .retrieve().toBodilessEntity();
+            return true;
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound e) {
+            return false;
+        }
+    }
+
     private WalletResult adjust(UUID userId, String action, BigDecimal amount, String type, String reference,
                                  String note, String idempotencyKey) {
         AdjustBalanceRequest request = new AdjustBalanceRequest(amount, type, reference, note, idempotencyKey);

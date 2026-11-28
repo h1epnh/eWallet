@@ -8,6 +8,7 @@ import com.ewalletlab.topupservice.repository.BankTransferOutRequestRepository;
 import com.ewalletlab.topupservice.repository.OutboxEventRepository;
 import com.ewalletlab.topupservice.repository.TopupRequestRepository;
 import com.ewalletlab.topupservice.service.BankGatewayClient;
+import com.ewalletlab.topupservice.service.BankTransferOutMutationExecutor;
 import com.ewalletlab.topupservice.service.IpnSignatureVerifier;
 import com.ewalletlab.topupservice.service.TopupService;
 import com.ewalletlab.topupservice.service.WalletServiceClient;
@@ -26,6 +27,7 @@ import java.util.concurrent.*;
 
 import static com.ewalletlab.topupservice.web.IpnTestSupport.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
@@ -49,7 +51,7 @@ class IpnControllerTests {
         IpnSignatureVerifier v = new IpnSignatureVerifier(ACCESS_KEY, SECRET, 300);
         topupService = new TopupService(repo, bankGateway, wallet, outboxRepo, objectMapper);
         topup = new IpnController(repo, topupService, v);
-        out = new BankTransferOutIpnController(outRepo, wallet, v);
+        out = new BankTransferOutIpnController(outRepo, new BankTransferOutMutationExecutor(outRepo, outboxRepo, objectMapper), v);
         pending = new TopupRequest("ord-1", user, new BigDecimal("50000"));
         when(repo.findByOrderId("ord-1")).thenReturn(Optional.of(pending));
         // Fake of the atomic conditional UPDATE: exactly one caller flips PENDING; others get 0.
@@ -152,7 +154,12 @@ class IpnControllerTests {
         assertEquals(HttpStatus.NO_CONTENT, out.handleIpn(ok).getStatusCode());
         out.handleIpn(ok); // replay
         assertEquals(TopupStatus.FAILED, req.getStatus());
-        verify(wallet, times(1)).credit(eq(user), any(), eq("REFUND"), anyString());
+        verifyNoInteractions(wallet); // controller no longer calls wallet-service (TD-16)
+        org.mockito.ArgumentCaptor<OutboxEvent> cap = org.mockito.ArgumentCaptor.forClass(OutboxEvent.class);
+        verify(outboxRepo, times(1)).save(cap.capture());
+        assertEquals(com.ewalletlab.topupservice.domain.OutboxEventType.BANK_TRANSFER_OUT_REFUND, cap.getValue().getEventType());
+        assertTrue(cap.getValue().getPayload().contains("\"orderId\":\"out-1\""));
+        assertTrue(cap.getValue().getPayload().contains("\"type\":\"REFUND\""));
     }
 
     private <T> void runConcurrently(int n, java.util.function.Supplier<T> call) throws Exception {
@@ -187,6 +194,11 @@ class IpnControllerTests {
         });
         IpnRequest ipn = signed("out-1", 10000, 1000, now(), SECRET);
         runConcurrently(10, () -> out.handleIpn(ipn));
-        verify(wallet, times(1)).credit(eq(user), any(), eq("REFUND"), anyString());
+        verifyNoInteractions(wallet); // controller no longer calls wallet-service (TD-16)
+        org.mockito.ArgumentCaptor<OutboxEvent> cap = org.mockito.ArgumentCaptor.forClass(OutboxEvent.class);
+        verify(outboxRepo, times(1)).save(cap.capture());
+        assertEquals(com.ewalletlab.topupservice.domain.OutboxEventType.BANK_TRANSFER_OUT_REFUND, cap.getValue().getEventType());
+        assertTrue(cap.getValue().getPayload().contains("\"orderId\":\"out-1\""));
+        assertTrue(cap.getValue().getPayload().contains("\"type\":\"REFUND\""));
     }
 }

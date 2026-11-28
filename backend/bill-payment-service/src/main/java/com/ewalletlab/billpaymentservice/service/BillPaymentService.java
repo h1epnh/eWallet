@@ -15,6 +15,7 @@ import com.ewalletlab.billpaymentservice.web.dto.BillLookupResponse;
 import com.ewalletlab.billpaymentservice.web.dto.BillPayRequestDto;
 import com.ewalletlab.billpaymentservice.web.dto.BillPaymentReceiptDto;
 import com.ewalletlab.billpaymentservice.web.dto.RegisterAutoBillRequestDto;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -70,6 +71,7 @@ public class BillPaymentService {
         this(billPaymentRepository, autoBillRegistrationRepository, walletServiceClient, loyaltyServiceClient, bnplServiceClient, null);
     }
 
+    @Autowired // 2 constructors: without this Spring has no default ctor to fall back to and the pod crash-loops
     public BillPaymentService(BillPaymentRepository billPaymentRepository,
                               AutoBillRegistrationRepository autoBillRegistrationRepository,
                               WalletServiceClient walletServiceClient,

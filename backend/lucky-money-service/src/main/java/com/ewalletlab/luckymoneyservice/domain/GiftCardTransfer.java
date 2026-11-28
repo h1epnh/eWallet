@@ -13,7 +13,8 @@ import java.util.UUID;
  * receives the card to open and reply with a thank-you note.
  */
 @Entity
-@Table(name = "gift_card_transfers")
+@Table(name = "gift_card_transfers", uniqueConstraints = @UniqueConstraint(
+    name = "uk_gift_card_sender_idempotency", columnNames = {"sender_id", "idempotency_key"}))
 public class GiftCardTransfer {
 
     @Id
@@ -60,6 +61,10 @@ public class GiftCardTransfer {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt = Instant.now();
 
+    /** Issue #135 - nullable client key; UNIQUE with sender_id (NULLs never collide in Postgres). */
+    @Column(name = "idempotency_key", length = 100)
+    private String idempotencyKey;
+
     @Version
     private Long version;
 
@@ -87,6 +92,14 @@ public class GiftCardTransfer {
         this.status = GiftCardStatus.SENT;
         this.createdAt = Instant.now();
         this.updatedAt = Instant.now();
+    }
+
+    public void setIdempotencyKey(String idempotencyKey) {
+        this.idempotencyKey = idempotencyKey;
+    }
+
+    public String getIdempotencyKey() {
+        return idempotencyKey;
     }
 
     public void markOpened() {

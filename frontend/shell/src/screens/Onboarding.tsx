@@ -46,7 +46,7 @@ export function Onboarding({ session, onComplete }: { session: Session; onComple
           margin: '10px 16px 0',
         }}
       >
-        Theo đúng trình tự hướng dẫn của MoMo cho tài khoản mới — chỉ khác: lab này không yêu cầu
+        Theo đúng trình tự hướng dẫn của các ví điện tử cho tài khoản mới — chỉ khác: lab này không yêu cầu
         eKYC/định danh khuôn mặt thật.
       </p>
       <Suspense fallback={<ProgressBar label="Đang tải…" />}>

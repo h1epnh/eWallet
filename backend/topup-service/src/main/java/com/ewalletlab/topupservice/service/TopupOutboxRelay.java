@@ -2,6 +2,7 @@ package com.ewalletlab.topupservice.service;
 
 import com.ewalletlab.topupservice.domain.OutboxEvent;
 import com.ewalletlab.topupservice.domain.OutboxEventStatus;
+import com.ewalletlab.topupservice.domain.OutboxEventType;
 import com.ewalletlab.topupservice.repository.OutboxEventRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -45,7 +46,8 @@ public class TopupOutboxRelay {
 
     @Scheduled(fixedDelay = FIXED_DELAY_MILLIS, initialDelay = FIXED_DELAY_MILLIS)
     public void relay() {
-        List<OutboxEvent> pending = outboxEventRepository.findByStatusOrderByCreatedAtAsc(OutboxEventStatus.PENDING);
+        List<OutboxEvent> pending = outboxEventRepository.findByStatusAndEventTypeOrderByCreatedAtAsc(
+            OutboxEventStatus.PENDING, OutboxEventType.TOPUP_CONFIRMED);
         for (OutboxEvent event : pending) {
             relayOnce(event);
         }

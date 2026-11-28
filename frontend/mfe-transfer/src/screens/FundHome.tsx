@@ -146,7 +146,7 @@ export function FundHome({
       )}
 
       <p style={{ fontSize: 11.5, color: 'var(--el-faint)', margin: '14px 2px' }}>
-        Nguồn UX: fetch trực tiếp momo.vn/quy-nhom — "Chỉ thành viên đã duyệt mới xem/truy cập được
+        Theo mô hình quỹ nhóm của các ví điện tử thật: "Chỉ thành viên đã duyệt mới xem/truy cập được
         thông tin vận hành quỹ". Số dư quỹ không sinh lãi trong MVP này.
       </p>
     </Screen>

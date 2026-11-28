@@ -16,7 +16,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 export const DISCLAIMER_POINTS = [
   'Đây là MÔ PHỎNG HỌC TẬP trong Ewallet Lab.',
   'Đây KHÔNG PHẢI sản phẩm cho vay hay tín dụng tiêu dùng thật — không có khoản vay, hạn mức hay nghĩa vụ nợ thật nào được tạo ra.',
-  'KHÔNG CÓ ngân hàng hay công ty tài chính thật nào đứng sau Ví Trả Sau của lab này. Hạn mức, lãi và phí chỉ lấy từ thông tin công khai của MoMo để học; lab không kết nối với bất kỳ tổ chức tín dụng nào.',
+  'KHÔNG CÓ ngân hàng hay công ty tài chính thật nào đứng sau Ví Trả Sau của lab này. Hạn mức, lãi và phí chỉ lấy từ thông tin công khai của các ví điện tử thật để học; lab không kết nối với bất kỳ tổ chức tín dụng nào.',
 ];
 
 export const DISCLAIMER_BANNER =

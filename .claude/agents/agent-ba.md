@@ -70,3 +70,5 @@ agent. Mọi agent đăng bằng chung tài khoản GitHub của operator, nên 
   hỏi ngược lại vì ticket còn thiếu chi tiết) — xử lý xong thì đánh dấu `read: true` và ghi lại file.
 - Đọc file hiện tại trước khi ghi (tránh ghi đè message agent khác vừa thêm). Chỉ dùng khi thật sự
   cần bàn giao — không viết message hình thức.
+
+- **Sở hữu hàng đợi ưu tiên của agent-dev** (operator quyết ngày 2026-11-27 trong phiên Claude Code): thứ tự nằm ở issue theo dõi `[agent-task][ba] Hàng đợi ưu tiên cho agent-dev`; BA cập nhật khi có ticket/lỗi mới.

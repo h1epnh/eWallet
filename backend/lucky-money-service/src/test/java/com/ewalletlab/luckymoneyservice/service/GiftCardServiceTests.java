@@ -177,4 +177,113 @@ class GiftCardServiceTests {
         );
         assertEquals(HttpStatus.FORBIDDEN, ex.getStatusCode());
     }
+
+    // ---- Issue #135: optional idempotencyKey ----
+
+    private final UUID keySender = UUID.randomUUID();
+    private final UUID keyRecipient = UUID.randomUUID();
+
+    private SendGiftCardRequestDto keyed(String key, String amount) {
+        when(userServiceClient.findByPhone("0987654321"))
+            .thenReturn(new UserServiceClient.UserResponse(keyRecipient, "0987654321", "B"));
+        return new SendGiftCardRequestDto(keySender, "A", "0987654321", new BigDecimal(amount), "BIRTHDAY_CHEER",
+            "hi", false, key);
+    }
+
+    private GiftCardTransfer cardFor(String key, String amount) {
+        GiftCardTransfer c = new GiftCardTransfer(keySender, "A", keyRecipient, "0987654321", "B",
+            new BigDecimal(amount), "BIRTHDAY_CHEER", "hi");
+        c.setIdempotencyKey(key);
+        return c;
+    }
+
+    @Test
+    void keyed_firstSend_usesDeterministicDebitKey_andStoresKey() {
+        var req = keyed("K1", "50000");
+        when(repository.findBySenderIdAndIdempotencyKey(keySender, "K1")).thenReturn(Optional.empty());
+        when(walletServiceClient.hasTransactionWithKey(any(), anyString())).thenReturn(false);
+        when(repository.save(any(GiftCardTransfer.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        GiftCardTransfer card = giftCardService.send(req);
+
+        assertEquals("K1", card.getIdempotencyKey());
+        verify(walletServiceClient).debit(eq(keySender), any(), eq("TRANSFER_OUT"), anyString(), anyString(),
+            eq("giftcard-send:" + keySender + ":K1"));
+    }
+
+    @Test
+    void keyed_replay_returnsSameCard_noDebit_noOutbox() {
+        var req = keyed("K2", "50000");
+        GiftCardTransfer existing = cardFor("K2", "50000");
+        when(repository.findBySenderIdAndIdempotencyKey(keySender, "K2")).thenReturn(Optional.of(existing));
+
+        assertSame(existing, giftCardService.send(req));
+        verifyNoInteractions(walletServiceClient);
+        verifyNoInteractions(outboxRepository);
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void keyed_samePayloadDifferent_409() {
+        var req = keyed("K3", "70000");
+        when(repository.findBySenderIdAndIdempotencyKey(keySender, "K3")).thenReturn(Optional.of(cardFor("K3", "50000")));
+        ResponseStatusException e = assertThrows(ResponseStatusException.class, () -> giftCardService.send(req));
+        assertEquals(HttpStatus.CONFLICT, e.getStatusCode());
+        verifyNoInteractions(walletServiceClient);
+    }
+
+    @Test
+    void keyed_lostRaceOnUniqueConstraint_returnsWinnersCard_neverRefunds() {
+        var req = keyed("K4", "50000");
+        GiftCardTransfer winner = cardFor("K4", "50000");
+        when(repository.findBySenderIdAndIdempotencyKey(keySender, "K4"))
+            .thenReturn(Optional.empty())      // pre-check: nothing yet
+            .thenReturn(Optional.of(winner));  // after the unique violation: the winner's card
+        when(walletServiceClient.hasTransactionWithKey(any(), anyString())).thenReturn(false);
+        when(repository.save(any(GiftCardTransfer.class)))
+            .thenThrow(new org.springframework.dao.DataIntegrityViolationException("uk_gift_card_sender_idempotency"));
+
+        assertSame(winner, giftCardService.send(req));
+        verify(walletServiceClient, never()).credit(any(), any(), anyString(), anyString(), anyString(), anyString());
+        verify(walletServiceClient, never()).credit(any(), any(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void keyed_saveFailsWithNoWinner_stillRefundsOnce() {
+        var req = keyed("K5", "50000");
+        when(repository.findBySenderIdAndIdempotencyKey(keySender, "K5")).thenReturn(Optional.empty());
+        when(walletServiceClient.hasTransactionWithKey(any(), anyString())).thenReturn(false);
+        when(repository.save(any(GiftCardTransfer.class))).thenThrow(new RuntimeException("db down"));
+
+        assertThrows(ResponseStatusException.class, () -> giftCardService.send(req));
+        verify(walletServiceClient).credit(eq(keySender), any(), eq("REFUND"), anyString(), anyString(),
+            eq("refund:giftcard-send:" + keySender + ":K5"));
+    }
+
+    @Test
+    void keyed_replayAfterRefund_rejected409_noDebit_noCard() {
+        var req = keyed("K6", "50000");
+        when(repository.findBySenderIdAndIdempotencyKey(keySender, "K6")).thenReturn(Optional.empty());
+        when(walletServiceClient.hasTransactionWithKey(keySender, "refund:giftcard-send:" + keySender + ":K6")).thenReturn(true);
+
+        ResponseStatusException e = assertThrows(ResponseStatusException.class, () -> giftCardService.send(req));
+        assertEquals(HttpStatus.CONFLICT, e.getStatusCode());
+        verify(walletServiceClient, never()).debit(any(), any(), anyString(), anyString(), anyString(), anyString());
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void noKey_legacyBehaviour_twoCards_randomDebitKeys_noLookups() {
+        when(userServiceClient.findByPhone("0987654321"))
+            .thenReturn(new UserServiceClient.UserResponse(keyRecipient, "0987654321", "B"));
+        when(repository.save(any(GiftCardTransfer.class))).thenAnswer(inv -> inv.getArgument(0));
+        var req = new SendGiftCardRequestDto(keySender, "A", "0987654321", new BigDecimal("50000"), "BIRTHDAY_CHEER", "hi", false);
+        giftCardService.send(req);
+        giftCardService.send(req);
+        org.mockito.ArgumentCaptor<String> keys = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(walletServiceClient, times(2)).debit(any(), any(), anyString(), anyString(), anyString(), keys.capture());
+        assertNotEquals(keys.getAllValues().get(0), keys.getAllValues().get(1));
+        verify(repository, never()).findBySenderIdAndIdempotencyKey(any(), any());
+        verify(walletServiceClient, never()).hasTransactionWithKey(any(), anyString());
+    }
 }

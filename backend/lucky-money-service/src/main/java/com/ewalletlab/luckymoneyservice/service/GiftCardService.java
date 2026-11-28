@@ -107,8 +107,26 @@ public class GiftCardService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Không thể gửi thiệp mừng cho chính mình");
         }
 
+        boolean keyed = request.hasIdempotencyKey();
+        String clientKey = keyed ? request.idempotencyKey().trim() : null;
+        if (keyed) {
+            // Issue #135: replay of an already-saved send returns the SAME card - no wallet call, no new outbox.
+            GiftCardTransfer existing = repository.findBySenderIdAndIdempotencyKey(request.senderId(), clientKey).orElse(null);
+            if (existing != null) {
+                return requireSamePayload(existing, request, recipient);
+            }
+        }
+
         // 1. Debit sender wallet (TRANSFER_OUT) — SYNCHRONOUS and first (issue #56 / principle 7).
-        String debitKey = "giftcard-send:" + UUID.randomUUID();
+        // Keyed: deterministic key so wallet-service dedupes a replayed/parallel debit (#135).
+        String debitKey = keyed ? "giftcard-send:" + request.senderId() + ":" + clientKey
+            : "giftcard-send:" + UUID.randomUUID();
+        if (keyed && walletServiceClient.hasTransactionWithKey(request.senderId(), "refund:" + debitKey)) {
+            // First attempt was debited, its save failed and the sender was refunded (refundSenderAfterFailedSave).
+            // Re-running would hit the wallet's idempotent no-op debit and mint an UNFUNDED card. Fail closed.
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "idempotencyKey này đã được dùng cho một lần gửi thất bại và đã hoàn tiền, vui lòng dùng khóa mới");
+        }
         try {
             walletServiceClient.debit(
                 request.senderId(),
@@ -143,14 +161,41 @@ public class GiftCardService {
             request.templateCode(),
             request.customMessage() != null ? request.customMessage().trim() : null
         );
+        card.setIdempotencyKey(clientKey);
         try {
             return mutationExecutor.saveGiftCardWithOutbox(card,
                 "Nhận thiệp mừng " + request.templateCode() + " từ " + request.senderName());
         } catch (RuntimeException e) {
+            if (keyed) {
+                // Lost the unique-(sender,key) race to a parallel identical request: the winner owns the single
+                // debit and the single card. Return the winner's card and NEVER refund (would refund the winner's money).
+                GiftCardTransfer winner = repository.findBySenderIdAndIdempotencyKey(request.senderId(), clientKey).orElse(null);
+                if (winner != null) {
+                    log.info("gift card send key={} sender={} lost the race, returning the winner's card {}",
+                        clientKey, request.senderId(), winner.getId());
+                    return requireSamePayload(winner, request, recipient);
+                }
+            }
             refundSenderAfterFailedSave(request, debitKey, e);
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                 "Không thể ghi nhận thiệp mừng, giao dịch đã được hoàn lại");
         }
+    }
+
+    /** Same (sender, key) with a different recipient/amount/template/message is a client bug: 409, never a silent
+     * "success" with a card that is not what this request asked for (#135, decision recorded in DESIGN.md). */
+    private static GiftCardTransfer requireSamePayload(GiftCardTransfer card, SendGiftCardRequestDto request,
+                                                       UserServiceClient.UserResponse recipient) {
+        String message = request.customMessage() != null ? request.customMessage().trim() : null;
+        boolean same = card.getRecipientUserId().equals(recipient.id())
+            && card.getAmount().compareTo(request.amount()) == 0
+            && card.getTemplateCode().equals(request.templateCode())
+            && java.util.Objects.equals(card.getCustomMessage(), message);
+        if (!same) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "idempotencyKey đã được dùng cho một thiệp mừng khác (khác người nhận/số tiền/mẫu/lời chúc)");
+        }
+        return card;
     }
 
     /** Debit succeeded but card+outbox could not be saved (caught exception): idempotent REFUND to the

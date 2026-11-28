@@ -172,6 +172,35 @@ curl -X POST http://localhost:8095/bills/pay \
   -d '{"userId":"<userId>","category":"ELECTRICITY","customerCode":"PD01001234"}'
 ```
 
+## Chạy trên Kiri k8s (từ 2026-11-24, thay minikube)
+
+Cluster lab chạy trên Kiri built-in Kubernetes (k3s v1.37, 2 CPU / 7.8 GiB). Cài mới; minikube giữ làm backup đã
+dừng (không động tới). Chart `deploy/helm/ewallet-lab` + `values-local.yaml` là nguồn sự thật.
+
+1. Build image bằng engine Kiri rồi import vào containerd của k3s (k3s không thấy image của docker engine):
+   `docker --context kiri build -t ewallet-lab/<name>:local <dir>` →
+   `docker --context kiri save ewallet-lab/<name>:local | docker --context kiri exec -i kiri-k8s ctr -n k8s.io images import -`.
+   Java: `./gradlew build` trước và xoá `build/libs/*-plain.jar`. Frontend: context là root
+   `engineering/frontend/projects/ewallet-lab/`, `-f <pkg>/Dockerfile`, build-arg URL dạng `https://...` (#41).
+   Bỏ qua `notification-service` (ADR-06 mặc định tắt).
+2. ingress-nginx: `helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx` rồi
+   `helm --kube-context kiri upgrade --install ingress-nginx ingress-nginx/ingress-nginx --version 4.13.9 -n ingress-nginx
+   --create-namespace --set controller.service.type=ClusterIP --set controller.admissionWebhooks.enabled=false
+   --set controller.resources.requests.cpu=50m --set controller.resources.requests.memory=96Mi
+   --set controller.resources.limits.memory=192Mi`.
+3. Tạo ngoài chart (namespace `ewallet-lab` phải có trước): Secret `bank-gateway-credentials` (lệnh ở mục trên) và
+   TLS `ewallet-lab-tls` self-signed cho `*.ewallet-lab.local`:
+   `openssl req -x509 -nodes -newkey rsa:2048 -days 365 -keyout tls.key -out tls.crt -subj "/CN=*.ewallet-lab.local"
+   -addext "subjectAltName=DNS:*.ewallet-lab.local"` rồi `kubectl --context kiri -n ewallet-lab create secret tls
+   ewallet-lab-tls --cert=tls.crt --key=tls.key` (xoá file key sau khi tạo). Secret AWS notify KHÔNG cần (tuỳ chọn).
+4. `helm --kube-context kiri upgrade --install ewallet-lab deploy/helm/ewallet-lab -n ewallet-lab -f deploy/helm/ewallet-lab/values-local.yaml`.
+   Ngân sách RAM chật: nên cài lần đầu với mọi `replicaOverrides` = 0 (file values phụ) rồi bỏ từng nhóm theo thứ
+   tự zookeeper → kafka → postgres → frontend → service nhẹ → fund → transfer → topup → wallet (infra hardcode
+   `replicas: 1` nên tự lên). `values-local.yaml` hạ CPU *requests* (không phải memory/limit) của 10 JVM nhỏ
+   50m → 25m vì requests CPU vượt 2 CPU của node và wallet/topup bị Pending "Insufficient cpu".
+5. Smoke test: port-forward `svc/ingress-nginx-controller` 18080:80 18443:443 (namespace `ingress-nginx`), header
+   `Host: api.ewallet-lab.local`; `/etc/hosts` phải trỏ `*.ewallet-lab.local` về 127.0.0.1.
+
 ## Quy tắc thay đổi cấu hình cluster (issue #54)
 
 Không dùng `kubectl patch` / `kubectl set env` / `kubectl scale` cho thay đổi lâu dài: nó khiến release Helm lệch và

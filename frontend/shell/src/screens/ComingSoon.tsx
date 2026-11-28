@@ -13,13 +13,13 @@ import { Button, Icon, Screen } from '@ewallet-lab/ui';
 const COPY: Record<string, { icon: string; title: string; body: string }> = {
   suggested: {
     icon: 'star',
-    title: 'MoMo đề xuất',
-    body: 'Trên momo.vn đây là nội dung cá nhân hoá theo hành vi người dùng, không phải một service cụ thể — không có backend tương ứng để xây trong lab này.',
+    title: 'Gợi ý cho bạn',
+    body: 'Ở các ví điện tử thật đây là nội dung cá nhân hoá theo hành vi người dùng, không phải một service cụ thể — không có backend tương ứng để xây trong lab này.',
   },
   'finance-insurance': {
     icon: 'payments',
     title: 'Tài chính - Bảo hiểm',
-    body: 'Nhóm sản phẩm tài chính/bảo hiểm thật của MoMo hợp tác với bên thứ 3 (bảo hiểm, cho vay, tích luỹ) — ngoài phạm vi 1 lab học tập.',
+    body: 'Nhóm sản phẩm tài chính/bảo hiểm thật của các ví điện tử hợp tác với bên thứ 3 (bảo hiểm, cho vay, tích luỹ) — ngoài phạm vi 1 lab học tập.',
   },
   'phone-data': {
     icon: 'smartphone',
@@ -29,7 +29,7 @@ const COPY: Record<string, { icon: string; title: string; body: string }> = {
   'movie-tickets': {
     icon: 'local_movies',
     title: 'Mua vé xem phim',
-    body: 'Cần tích hợp rạp/CGV-Lotte-style booking API — chưa nằm trong phạm vi lab hiện tại.',
+    body: 'Cần tích hợp API đặt vé của các rạp chiếu phim — chưa nằm trong phạm vi lab hiện tại.',
   },
   transportation: {
     icon: 'directions_bus',
@@ -44,12 +44,12 @@ const COPY: Record<string, { icon: string; title: string; body: string }> = {
   ecommerce: {
     icon: 'shopping_bag',
     title: 'Thương mại điện tử',
-    body: 'Mini-app marketplace của MoMo thật là cả một nền tảng riêng — ngoài phạm vi lab này.',
+    body: 'Mini-app marketplace của ví điện tử thật là cả một nền tảng riêng — ngoài phạm vi lab này.',
   },
   games: {
     icon: 'sports_esports',
     title: 'Game - Ứng dụng',
-    body: 'Nền tảng mini-app/game của MoMo thật — ngoài phạm vi lab này.',
+    body: 'Nền tảng mini-app/game của ví điện tử thật — ngoài phạm vi lab này.',
   },
   'counter-payment': {
     icon: 'storefront',

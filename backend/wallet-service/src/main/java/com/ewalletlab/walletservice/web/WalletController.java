@@ -206,8 +206,21 @@ public class WalletController {
     @PostMapping("/{userId}/credit")
     public WalletResponse credit(@PathVariable UUID userId, @Valid @RequestBody AdjustBalanceRequest request) {
         Wallet wallet = walletService.credit(userId, request.amount(), request.type(), request.reference(),
-            request.note(), request.idempotencyKey());
+            request.note(), request.idempotencyKey(), request.sagaRootKey(), request.sagaRole());
         return WalletResponse.from(wallet);
+    }
+
+    public record TransactionByKeyDto(UUID id, TransactionType type, BigDecimal amount, String idempotencyKey,
+                                      Instant createdAt) {
+    }
+
+    /** Issue #137 / TD-19 - O(1) by-key lookup. 404 both for unknown key and for another wallet's key
+     * (ADR-07 decision 4: 403 would be an existence oracle while there is no auth, TD-14). */
+    @GetMapping("/{userId}/transactions/by-key/{key:.+}")
+    public TransactionByKeyDto getTransactionByKey(@PathVariable UUID userId, @PathVariable String key) {
+        return walletService.findTransactionByKey(userId, key)
+            .map(t -> new TransactionByKeyDto(t.getId(), t.getType(), t.getAmount(), t.getIdempotencyKey(), t.getCreatedAt()))
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Khong tim thay giao dich"));
     }
 
     /** Internal — called by transfer-service (debit sender), bill-payment-service, and (issue #22)
@@ -231,6 +244,14 @@ public class WalletController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "amount phải > 0");
         }
         return StepUpCheckResponse.from(walletService.stepUpCheck(userId, amount));
+    }
+
+    @ExceptionHandler(com.ewalletlab.walletservice.service.SagaSiblingAppliedException.class)
+    public ResponseEntity<String> handleSagaSiblingApplied(com.ewalletlab.walletservice.service.SagaSiblingAppliedException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+            .header(com.ewalletlab.walletservice.service.SagaSiblingAppliedException.HEADER,
+                com.ewalletlab.walletservice.service.SagaSiblingAppliedException.HEADER_VALUE)
+            .body(e.getMessage());
     }
 
     @ExceptionHandler(IllegalStateException.class)

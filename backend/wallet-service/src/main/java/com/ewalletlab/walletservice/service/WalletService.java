@@ -96,10 +96,26 @@ public class WalletService {
      */
     public Wallet credit(UUID userId, BigDecimal amount, TransactionType type, String reference, String note,
                           String idempotencyKey) {
+        return credit(userId, amount, type, reference, note, idempotencyKey, null, null);
+    }
+
+    /** Issue #137 - saga exclusion overload; {@code null} saga fields = the method above, unchanged. */
+    public Wallet credit(UUID userId, BigDecimal amount, TransactionType type, String reference, String note,
+                          String idempotencyKey, String sagaRootKey,
+                          com.ewalletlab.walletservice.web.dto.AdjustBalanceRequest.SagaRole sagaRole) {
+        if ((sagaRootKey == null) != (sagaRole == null)) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "sagaRootKey va sagaRole phai di cung nhau");
+        }
+        if (sagaRootKey != null && !(sagaRootKey + sagaRole.suffix()).equals(idempotencyKey)) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "idempotencyKey phai bang sagaRootKey + " + sagaRole.suffix());
+        }
         WalletMutationExecutor.MutationResult result;
         try {
             result = withOptimisticLockRetry("credit", userId,
-                () -> mutationExecutor.creditOnce(userId, amount, type, reference, note, idempotencyKey));
+                () -> mutationExecutor.creditOnce(userId, amount, type, reference, note, idempotencyKey,
+                    sagaRootKey, sagaRole));
         } catch (DataIntegrityViolationException e) {
             return idempotentSuccessOrRethrow(userId, idempotencyKey, e);
         }
@@ -152,6 +168,15 @@ public class WalletService {
             return getOrCreateWallet(userId);
         }
         throw e;
+    }
+
+    /** Issue #137 - O(1) lookup by idempotency key, scoped to {@code userId}'s wallet. Empty (never an error)
+     * both when the key is unknown AND when it belongs to another wallet (no existence oracle, TD-14).
+     * Does not create a wallet as a side effect. */
+    public java.util.Optional<Transaction> findTransactionByKey(UUID userId, String key) {
+        return walletRepository.findByUserId(userId)
+            .flatMap(w -> transactionRepository.findByIdempotencyKey(key)
+                .filter(t -> t.getWalletId().equals(w.getId())));
     }
 
     public List<Transaction> history(UUID userId) {

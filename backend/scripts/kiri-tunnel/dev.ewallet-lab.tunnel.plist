@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Auto tunnel for the ewallet-lab on Kiri k8s: 127.0.0.1 and ::1 port 443/80 -> ingress-nginx.
+  Runs as root (macOS only lets root bind ports < 1024 on loopback) but listens on
+  loopback ONLY (IPv4 + IPv6), so the unauthenticated lab API (TD-14) is never exposed to the LAN.
+  ::1 is included because *.local names also get ::1 in /etc/hosts (install.sh) to stop the
+  ~5 s mDNS AAAA lookup macOS otherwise does for .local hosts.
+  KeepAlive restarts kubectl whenever the port-forward drops (pod restart, sleep, Kiri restart).
+  Installed by install.sh; __KUBECONFIG__ is replaced with the operator's kubeconfig path.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.ewallet-lab.tunnel</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/kubectl</string>
+    <string>--kubeconfig</string>
+    <string>__KUBECONFIG__</string>
+    <string>--context</string>
+    <string>kiri</string>
+    <string>-n</string>
+    <string>ingress-nginx</string>
+    <string>port-forward</string>
+    <string>--address</string>
+    <string>127.0.0.1,::1</string>
+    <string>svc/ingress-nginx-controller</string>
+    <string>443:443</string>
+    <string>80:80</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardOutPath</key>
+  <string>/var/log/ewallet-lab-tunnel.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/ewallet-lab-tunnel.log</string>
+</dict>
+</plist>

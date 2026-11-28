@@ -25,13 +25,16 @@ public class BankTransferOutService {
     private final BankTransferOutRequestRepository repository;
     private final BankGatewayClient bankGatewayClient;
     private final WalletServiceClient walletServiceClient;
+    private final BankTransferOutMutationExecutor mutationExecutor;
 
     public BankTransferOutService(BankTransferOutRequestRepository repository,
                                    BankGatewayClient bankGatewayClient,
-                                   WalletServiceClient walletServiceClient) {
+                                   WalletServiceClient walletServiceClient,
+                                   BankTransferOutMutationExecutor mutationExecutor) {
         this.repository = repository;
         this.bankGatewayClient = bankGatewayClient;
         this.walletServiceClient = walletServiceClient;
+        this.mutationExecutor = mutationExecutor;
     }
 
     public BankTransferOutRequest initiate(UUID userId, String bankCode, String accountNumber, BigDecimal amount,
@@ -67,9 +70,11 @@ public class BankTransferOutService {
     }
 
     private void refund(BankTransferOutRequest request, String note) {
-        request.markStatus(TopupStatus.FAILED);
-        repository.save(request);
-        walletServiceClient.credit(request.getUserId(), request.getAmount(), "REFUND", note);
+        // TD-16 (#134): FAILED transition + refund outbox row commit in ONE transaction (the executor
+        // bean, so @Transactional really applies); BankTransferRefundOutboxRelay credits idempotently.
+        if (mutationExecutor.failAndEnqueueRefund(request.getOrderId(), note)) {
+            request.markStatus(TopupStatus.FAILED);
+        }
     }
 
     private static String last4(String accountNumber) {

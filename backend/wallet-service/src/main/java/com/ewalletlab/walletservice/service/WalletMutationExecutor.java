@@ -6,6 +6,7 @@ import com.ewalletlab.walletservice.domain.TransactionType;
 import com.ewalletlab.walletservice.domain.Wallet;
 import com.ewalletlab.walletservice.repository.TransactionRepository;
 import com.ewalletlab.walletservice.repository.WalletRepository;
+import com.ewalletlab.walletservice.web.dto.AdjustBalanceRequest.SagaRole;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,6 +29,10 @@ import java.util.UUID;
  */
 @Component
 class WalletMutationExecutor {
+
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
+
 
     /**
      * Transaction types that count towards the monthly outbound limit (issue #7, Điều 26 Thông tư
@@ -87,9 +92,39 @@ class WalletMutationExecutor {
     @Transactional
     MutationResult creditOnce(UUID userId, BigDecimal amount, TransactionType type, String reference, String note,
                                String idempotencyKey) {
+        return creditOnce(userId, amount, type, reference, note, idempotencyKey, null, null);
+    }
+
+    /**
+     * Issue #137 / ADR-07 (option B). When {@code sagaRootKey}/{@code sagaRole} are given, the
+     * {@code <root>:credit} and {@code <root>:compensate} rows of one P2P transfer are made mutually
+     * exclusive HERE, in one transaction: (1) take {@code pg_advisory_xact_lock(hashtextextended(root,0))}
+     * FIRST (the two rows live on different wallets, so Wallet @Version cannot serialize them), (2)
+     * idempotent self-check, (3) refuse if the sibling row exists, (4) write. The lock is released at commit.
+     *
+     * <p>Correctness rests on three conditions - do not break them: (a) the lock is taken BEFORE any check;
+     * (b) the isolation level is READ COMMITTED (default), so after acquiring the lock the sibling query
+     * sees every committed row - under REPEATABLE READ the snapshot could predate the winner's commit;
+     * (c) EVERY path that writes a {@code :credit}/{@code :compensate} row goes through this method (only
+     * transfer-service writes these keys, always via POST /credit). A hash collision only makes two roots
+     * wait for each other; it cannot make the result wrong, because (3) is the real check.
+     * {@code lock_timeout} is 2s (Hikari pool = 5): a timeout surfaces as 500, which transfer-service treats
+     * as ambiguous (no refund, no success).
+     */
+    @Transactional
+    MutationResult creditOnce(UUID userId, BigDecimal amount, TransactionType type, String reference, String note,
+                               String idempotencyKey, String sagaRootKey, SagaRole sagaRole) {
+        boolean saga = sagaRootKey != null && sagaRole != null;
+        if (saga) {
+            lockSagaRoot(sagaRootKey);
+        }
         Wallet wallet = getOrCreateWalletInternal(userId);
         if (idempotencyKey != null && transactionRepository.findByIdempotencyKey(idempotencyKey).isPresent()) {
             return new MutationResult(wallet, null);
+        }
+        if (saga && transactionRepository.findByIdempotencyKey(sagaRootKey + sagaRole.sibling().suffix()).isPresent()) {
+            throw new SagaSiblingAppliedException("Giao dich chuyen tien " + sagaRootKey + ": " + sagaRole.sibling().suffix()
+                + " da duoc ghi so cai, tu choi " + sagaRole.suffix());
         }
         wallet.credit(amount);
         walletRepository.save(wallet);
@@ -194,6 +229,12 @@ class WalletMutationExecutor {
         Transaction transaction =
             transactionRepository.save(new Transaction(wallet.getId(), type, amount, reference, note, idempotencyKey));
         return new MutationResult(wallet, transaction);
+    }
+
+    private void lockSagaRoot(String rootKey) {
+        entityManager.createNativeQuery("SET LOCAL lock_timeout = '2s'").executeUpdate();
+        entityManager.createNativeQuery("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))")
+            .setParameter("k", rootKey).getSingleResult();
     }
 
     private Wallet getOrCreateWalletInternal(UUID userId) {

@@ -83,14 +83,9 @@ public class WithdrawalService {
             BigDecimal currentTotal = tracker.getCumulativeWithdrawn();
             newTotal = currentTotal.add(amount);
 
-            if (newTotal.compareTo(FREE_WITHDRAWAL_THRESHOLD) <= 0) {
-                fee = BigDecimal.ZERO;
-            } else if (currentTotal.compareTo(FREE_WITHDRAWAL_THRESHOLD) < 0) {
-                BigDecimal taxable = newTotal.subtract(FREE_WITHDRAWAL_THRESHOLD);
-                fee = taxable.multiply(MERCHANT_FEE_RATE).setScale(0, RoundingMode.HALF_UP);
-            } else {
-                fee = amount.multiply(MERCHANT_FEE_RATE).setScale(0, RoundingMode.HALF_UP);
-            }
+            // Issue #61: fee is cumulative-rounded (DESIGN.md #39) so splitting into small requests
+            // cannot dodge it: fee = round(0.5% x excess(N)) - round(0.5% x excess(C)).
+            fee = feeDue(newTotal).subtract(feeDue(currentTotal));
 
             // Pre-check balance if fee > 0 to fail fast
             if (fee.compareTo(BigDecimal.ZERO) > 0) {
@@ -136,5 +131,14 @@ public class WithdrawalService {
         withdrawalRepository.save(withdrawal);
 
         return new WithdrawalResponseDto(userId, finalBalance, fee);
+    }
+
+    /** Total fee owed on cumulative monthly withdrawals: round(0.5% x amount above the free threshold). */
+    static BigDecimal feeDue(BigDecimal cumulative) {
+        BigDecimal excess = cumulative.subtract(FREE_WITHDRAWAL_THRESHOLD);
+        if (excess.signum() <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return excess.multiply(MERCHANT_FEE_RATE).setScale(0, RoundingMode.HALF_UP);
     }
 }

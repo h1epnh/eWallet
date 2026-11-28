@@ -38,7 +38,7 @@ import { useEffect, useState } from 'react';
 export const MARKET_RISK_DISCLAIMER_POINTS = [
   'Đây là mô phỏng học tập trong Ewallet Lab.',
   'KHÔNG PHẢI lời khuyên đầu tư thật — mọi số liệu đều phục vụ mục đích nghiên cứu hệ thống tài chính.',
-  'KHÔNG CÓ quỹ/công ty quản lý quỹ thật nào đứng sau (Dragon Capital, SSIAM, VCBF, IPAAM chỉ là nguồn tham khảo mô hình đối tác thật của MoMo, KHÔNG phải đối tác của lab).',
+  'KHÔNG CÓ quỹ/công ty quản lý quỹ thật nào đứng sau (Dragon Capital, SSIAM, VCBF, IPAAM chỉ là nguồn tham khảo mô hình đối tác thật của các ví điện tử, KHÔNG phải đối tác của lab).',
   'Giá trị "NAV" mô phỏng CÓ THỂ GIẢM — khác Túi Thần Tài (lãi suất luôn dương), đầu tư chứng chỉ quỹ có rủi ro thị trường, người dùng CÓ THỂ BỊ THUA LỖ số dư mô phỏng.',
 ];
 

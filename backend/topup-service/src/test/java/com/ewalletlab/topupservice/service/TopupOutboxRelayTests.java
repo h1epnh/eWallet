@@ -93,7 +93,7 @@ class TopupOutboxRelayTests {
         OutboxEvent e1 = OutboxEvent.pending(OutboxEventType.TOPUP_CONFIRMED, p1);
         OutboxEvent e2 = OutboxEvent.pending(OutboxEventType.TOPUP_CONFIRMED, p2);
 
-        when(outboxRepo.findByStatusOrderByCreatedAtAsc(OutboxEventStatus.PENDING)).thenReturn(List.of(e1, e2));
+        when(outboxRepo.findByStatusAndEventTypeOrderByCreatedAtAsc(OutboxEventStatus.PENDING, OutboxEventType.TOPUP_CONFIRMED)).thenReturn(List.of(e1, e2));
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
             .thenReturn(CompletableFuture.completedFuture(mock(SendResult.class)));
 

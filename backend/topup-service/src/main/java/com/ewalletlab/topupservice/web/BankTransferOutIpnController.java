@@ -3,8 +3,8 @@ package com.ewalletlab.topupservice.web;
 import com.ewalletlab.topupservice.domain.BankTransferOutRequest;
 import com.ewalletlab.topupservice.domain.TopupStatus;
 import com.ewalletlab.topupservice.repository.BankTransferOutRequestRepository;
+import com.ewalletlab.topupservice.service.BankTransferOutMutationExecutor;
 import com.ewalletlab.topupservice.service.IpnSignatureVerifier;
-import com.ewalletlab.topupservice.service.WalletServiceClient;
 import com.ewalletlab.topupservice.web.dto.IpnRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,14 +26,14 @@ public class BankTransferOutIpnController {
     private static final Logger log = LoggerFactory.getLogger(BankTransferOutIpnController.class);
 
     private final BankTransferOutRequestRepository repository;
-    private final WalletServiceClient walletServiceClient;
+    private final BankTransferOutMutationExecutor mutationExecutor;
     private final IpnSignatureVerifier signatureVerifier;
 
     public BankTransferOutIpnController(BankTransferOutRequestRepository repository,
-                                         WalletServiceClient walletServiceClient,
+                                         BankTransferOutMutationExecutor mutationExecutor,
                                          IpnSignatureVerifier signatureVerifier) {
         this.repository = repository;
-        this.walletServiceClient = walletServiceClient;
+        this.mutationExecutor = mutationExecutor;
         this.signatureVerifier = signatureVerifier;
     }
 
@@ -66,18 +66,19 @@ public class BankTransferOutIpnController {
 
         boolean success = ipn.resultCode() == 0;
         // Atomic PENDING -> final transition: only the single winner refunds (issue #52 race fix).
-        int updated = repository.transitionFromPending(
-            ipn.orderId(), success ? TopupStatus.CONFIRMED : TopupStatus.FAILED);
-        if (updated == 0) {
+        // FAILED: transition + refund outbox row in one transaction (TD-16 / #134), no HTTP inside it.
+        boolean won;
+        if (success) {
+            won = repository.transitionFromPending(ipn.orderId(), TopupStatus.CONFIRMED) > 0;
+        } else {
+            log.warn("Bank-transfer-out orderId={} failed at the bank — enqueueing refund for sender {}",
+                ipn.orderId(), request.getUserId());
+            won = mutationExecutor.failAndEnqueueRefund(ipn.orderId(),
+                "Hoàn tiền do chuyển khoản ra ngân hàng thất bại");
+        }
+        if (!won) {
             log.info("Bank-transfer-out IPN for orderId={} lost the race / already processed, ignoring", ipn.orderId());
             return ResponseEntity.noContent().build();
-        }
-
-        if (!success) {
-            log.warn("Bank-transfer-out orderId={} failed at the bank — refunding sender {}",
-                ipn.orderId(), request.getUserId());
-            walletServiceClient.credit(request.getUserId(), request.getAmount(), "REFUND",
-                "Hoàn tiền do chuyển khoản ra ngân hàng thất bại");
         }
 
         return ResponseEntity.status(HttpStatus.NO_CONTENT).build();

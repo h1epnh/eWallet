@@ -12,6 +12,11 @@ import java.util.UUID;
 @Table(name = "merchants", uniqueConstraints = @UniqueConstraint(name = "uk_merchant_user_id", columnNames = "user_id"))
 public class Merchant {
 
+    /** Column limits (JPA default varchar(255), made explicit); DTO @Size and the QR guard reference these. */
+    public static final int NAME_MAX_LENGTH = 255;
+    public static final int CATEGORY_MAX_LENGTH = 255;
+    public static final int QR_MAX_LENGTH = 1024;
+
     @Id
     @GeneratedValue
     private UUID id;
@@ -19,13 +24,13 @@ public class Merchant {
     @Column(name = "user_id", nullable = false)
     private UUID userId;
 
-    @Column(name = "merchant_name", nullable = false)
+    @Column(name = "merchant_name", nullable = false, length = NAME_MAX_LENGTH)
     private String merchantName;
 
-    @Column(name = "business_category", nullable = false)
+    @Column(name = "business_category", nullable = false, length = CATEGORY_MAX_LENGTH)
     private String businessCategory;
 
-    @Column(name = "merchant_qr_code", nullable = false, length = 1024)
+    @Column(name = "merchant_qr_code", nullable = false, length = QR_MAX_LENGTH)
     private String merchantQrCode;
 
     @Column(name = "created_at", nullable = false)

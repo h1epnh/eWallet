@@ -41,12 +41,20 @@ public class MerchantController {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Người dùng đã đăng ký tài khoản Merchant");
         }
 
+        // URL-encoding inflates non-ASCII names (up to 9 chars per char), so a name within the
+        // 255 limit can still overflow the QR column; reject as 400 before touching the DB.
+        // A UUID is 36 chars; use that to bound the payload length without needing the saved id.
+        String qrSuffix = "&phone=" + user.getPhone()
+            + "&name=" + URLEncoder.encode(request.merchantName(), StandardCharsets.UTF_8);
+        if ("ewalletlab://pay?merchant=".length() + 36 + qrSuffix.length() > Merchant.QR_MAX_LENGTH) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "Tên cửa hàng quá dài để tạo mã QR (sau khi mã hoá URL vượt " + Merchant.QR_MAX_LENGTH + " ký tự)");
+        }
+
         Merchant merchant = new Merchant(request.userId(), request.merchantName(), request.businessCategory(), "");
         Merchant saved = merchantRepository.save(merchant);
 
-        String qrPayload = "ewalletlab://pay?merchant=" + saved.getId()
-            + "&phone=" + user.getPhone()
-            + "&name=" + URLEncoder.encode(request.merchantName(), StandardCharsets.UTF_8);
+        String qrPayload = "ewalletlab://pay?merchant=" + saved.getId() + qrSuffix;
         saved.setMerchantQrCode(qrPayload);
         saved = merchantRepository.save(saved);
 

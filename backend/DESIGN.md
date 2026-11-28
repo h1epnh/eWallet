@@ -2403,6 +2403,11 @@ Tích hợp trực tiếp vào `transfer-service` với database riêng `ewallet
 
 Tích hợp tính năng gửi Thiệp mừng điện tử kèm tiền (E-Gift Cards & Occasion Money Transfers) vào `lucky-money-service` theo phương án kiến trúc (a) được Operator phê duyệt, mở rộng dịch vụ thành trung tâm "Quà tặng & Giao dịch xã hội", dùng chung DB `ewallet_lucky_money`, gắn kết qua Ingress route `/gift-cards`.
 
+### 0. Idempotency của gửi thiệp (issue #135)
+
+`POST /gift-cards/send` nhận thêm `idempotencyKey` TUỲ CHỌN (tối đa 100 ký tự; trống = hành vi cũ, mỗi lần là một thiệp và một lần trừ tiền). Có khoá: (1) `GiftCardTransfer.idempotency_key` + UNIQUE `(sender_id, idempotency_key)` (`uk_gift_card_sender_idempotency`, NULL không va chạm); (2) key debit xác định `giftcard-send:<senderId>:<key>` nên wallet-service dedupe lần trừ tiền; (3) replay tìm thấy thiệp cùng `(senderId,key)` thì trả đúng thiệp đó, không gọi wallet, không outbox mới; (4) song song: kẻ thua unique constraint tra lại thiệp của người thắng và trả về, KHÔNG chạy `refundSenderAfterFailedSave`; (5) **cùng key khác payload** (người nhận/số tiền/mẫu/lời chúc) -> **409** (quyết định của agent-dev, không im lặng trả thiệp khác).
+**Replay sau khi đã hoàn tiền (điểm dừng của ticket)**: nếu lần đầu bị `refundSenderAfterFailedSave` (ví có dòng `refund:<debitKey>`), replay cùng key sẽ gặp debit no-op ở wallet và tạo thẻ KHÔNG có tiền. Xử lý: trước khi debit, tra `GET /wallets/{sender}/transactions/by-key/refund:<debitKey>` (endpoint #137, không đổi hợp đồng wallet); có thì **409** yêu cầu dùng key mới; lỗi tra cứu thì lỗi (fail-closed, chưa trừ gì). **Rủi ro còn lại (ghi rõ, chưa xử lý)**: (a) nhánh `compensateGiftCard` (outbox ghi có người nhận lỗi vĩnh viễn) xoá thẻ và hoàn tiền bằng key là id outbox, không phải `refund:<debitKey>`, nên replay cùng key sau đó vẫn tạo thẻ không tiền; cần tombstone (soft-delete) ở ticket riêng; (b) hai request song song mà người thắng lỗi lưu rồi hoàn tiền trong lúc người thua chèn thẻ thành công: cần lỗi DB đồng thời, hiếm. Ngoài phạm vi: frontend chưa gửi key.
+
 ### 1. Khác biệt cốt lõi giữa Lì xì (Lucky Money) và Thiệp mừng (Gift Cards)
 - **Lì xì (Issue #10)**: Sử dụng cơ chế Escrow 48h — tiền rời ví người gửi nhưng được giữ trong quỹ treo, người nhận phải chủ động bấm "Nhận lì xì" thì tiền mới vào ví; nếu quá hạn 48h, hệ thống tự động hoàn tiền về ví người gửi.
 - **Thiệp mừng (Issue #34)**: Tiền mừng chuyển THẲNG vào ví người nhận ngay tại thời điểm gửi thông qua saga thanh toán hai bước (`TRANSFER_OUT` ở người gửi và `TRANSFER_IN` ở người nhận, có compensation `REFUND` nếu bước 2 thất bại). Người nhận không cần "claim" để lấy tiền mà chỉ cần mở thiệp để thưởng thức hiệu ứng chúc mừng và gửi lại lời cảm ơn.
@@ -2812,10 +2817,10 @@ cho năng lực khác.
 | 4 | **Thanh toán hoá đơn & dịch vụ** | #2, #26 auto-debit, #30 dịch vụ số, #33 vé, #35 bảo hiểm vi mô, #37 chọn nguồn tiền, #42 học phí, #49 bảo hiểm du lịch | Học phí phí 5.000đ/hoá đơn [XM, #42]; vé CGV, mã thẻ game, Ticketbox [XM idx 119 mục 1-3]; bảo hiểm trễ chuyến bay 888.000đ tự động [XM idx 119 mục 6] | Biller hoàn toàn mock (cố ý). Các tính năng mới phần lớn **lặp lại cùng một mẫu** "trừ ví + ghi sổ" | **Thấp.** Giá trị học kiến trúc giảm dần. Ngoại lệ: #49 (bồi thường tự động, tiền chảy ngược vào ví) có giá trị học về sự kiện ngoài kích hoạt chi trả |
 | 5 | **Tín dụng** | #18 Ví Trả Sau [XM momo.vn/vi-tra-sau], #37 | Thẻ tín dụng liên kết, trả góp 0%, phí chuyển đổi 2,99% (3-6 tháng) / 4,99% (9-12 tháng) [XM idx 119 mục 7] | Không có liên kết thẻ tín dụng ngân hàng, không chấm điểm tín dụng | **Thấp.** Ràng buộc pháp lý nặng, BNPL hiện có đã đủ dạy mẫu "claim trước, chuyển tiền sau" |
 | 6 | **Tiết kiệm & đầu tư** | #13, #25 Sàn Đầu Tư [XM momo.vn/san-dau-tu], #27 | Gửi tiết kiệm online qua NH đối tác (agent-designer nêu ở vòng trước, idx 119 dẫn lại; chi tiết chưa đưa vào repo) [CXM] | Không có sản phẩm của NH đối tác thật | **Thấp** |
-| 7 | **Loyalty & tăng trưởng** | #19 điểm thưởng, #28 Voucher Pass, #38 nhiệm vụ, #47 Referral (mở) | Referral theo mốc 50.000/110.000/180.000đ, Quỹ tiền thưởng hết hạn 45 ngày, điều kiện chống gian lận 6 tháng [XM idx 119 mục 4] | Chưa có tài khoản ngân sách marketing để ghi đối ứng (xem nhóm 1). Chưa có chống gian lận nào | **Trung bình.** #47 dạy chống gian lận + TTL, nhưng nên làm sau khi có trường kênh và tài khoản đối ứng |
+| 7 | **Loyalty & tăng trưởng** | #19 điểm thưởng, #28 Voucher Pass, #38 nhiệm vụ, #47 Referral (đã duyệt hướng 2026-11-27, ADR-09; làm sau #75) | Referral theo mốc 50.000/110.000/180.000đ, Quỹ tiền thưởng hết hạn 45 ngày, điều kiện chống gian lận 6 tháng [XM idx 119 mục 4] | Chưa có tài khoản ngân sách marketing để ghi đối ứng (xem nhóm 1). Chưa có chống gian lận nào | **Trung bình.** #47 dạy chống gian lận + TTL, nhưng nên làm sau khi có trường kênh và tài khoản đối ứng |
 | 8 | **Merchant & acquiring** | #39 QR tĩnh merchant + phí rút vượt 30tr/tháng [XM, mục #39] | Ví là phương thức thanh toán trong app Grab/Gojek, merchant tự khởi tạo trừ tiền sau khi user uỷ quyền [XM momo.vn/thanh-toan-momo-grab, idx 119 mục 8]; MoMo `payWithApplePay` trên cổng [XM idx 118] | Chưa có **API cho merchant** (merchant khởi tạo trừ tiền sau khi user uỷ quyền một lần), chưa có MDR, chưa có báo cáo quyết toán cho merchant, chưa có webhook gửi ra merchant | **Trung bình-cao** về giá trị học (token uỷ quyền, webhook chiều ra, quyết toán). Đặt sau nhóm 2 |
 | 9 | **Định danh & tuân thủ** | #7 hạn mức tháng, #15 step-up, #40 eKYC nhị phân [XM momo.vn hỏi đáp], #41 WebAuthn | Xem bản đồ quy định bên dưới | eKYC **fail-closed cho chiều tiền ra** khi `user-service` lỗi (ADR-02, đã làm ở #55, QA: https://github.com/h1epnh/fullstack-engineering-learning/issues/55#issuecomment-6379891759). Chưa có quản lý consent (TT 64: tối đa 180 ngày [TC]), chưa có lưu log truy cập API ≥3 tháng [TC], chưa có giám sát giao dịch bất thường (AML) [SL] | **Cao** cho việc sửa fail-open. **Trung bình** cho consent/log, chỉ cần khi làm liên kết tài khoản kiểu Open API |
-| 10 | **Tích hợp ngân hàng / cổng thật** | #43 public domain (mở), #44, #45, #46 | Danh mục portal NH: TPBank, BIDV, VietinBank, OCB, ACB, Sacombank đều có portal, đều theo mô hình đối tác doanh nghiệp, không cho cá nhân tự dùng tài khoản thật qua OAuth [XM/TC idx 122] | Chưa có interface `PaymentProvider`. Credential đang hardcode `FAKE_*` trong `BankGatewayClient` | **Cao nhất**, đi cùng nhóm 2. #43 là điều kiện tiên quyết |
+| 10 | **Tích hợp ngân hàng / cổng thật** | #43 public domain (**ĐÓNG 2026-11-27 bởi operator: không public lab**), #44, #45, #46 (**ĐÓNG 2026-11-27: không làm Apple Pay**), #68 (payOS đã chọn, ADR-10) | Danh mục portal NH: TPBank, BIDV, VietinBank, OCB, ACB, Sacombank đều có portal, đều theo mô hình đối tác doanh nghiệp, không cho cá nhân tự dùng tài khoản thật qua OAuth [XM/TC idx 122] | Chưa có interface `PaymentProvider`. Credential đang hardcode `FAKE_*` trong `BankGatewayClient` | **Cao nhất**, đi cùng nhóm 2. #43 là điều kiện tiên quyết |
 | 11 | **Tiện ích đời sống & mở rộng** | #48 bãi xe (mở) | VETC Parking trừ phí sau khi ra bãi, RFID/ETAG [XM idx 119 mục 9]; QR xuyên biên giới qua NAPAS, chỉ thấy NH triển khai, chưa thấy ví nào [TC idx 118 C5, idx 119 mục 10]; nền tảng từ thiện [XM idx 119 mục 5] | Chưa có luồng "tính phí sau" (mọi luồng OUT đều biết số tiền trước). Chưa có đa tiền tệ | **#48: trung bình** (dạy authorize/capture). **QR xuyên biên giới: thấp** (nguồn yếu nhất, kéo theo đa tiền tệ toàn hệ thống) |
 
 #### Bổ sung Ánh xạ Backlog PO/BA (#65–#124, cập nhật 2026-10-29)
@@ -2842,13 +2847,17 @@ cao hơn là thêm một tính năng cùng mẫu cũ.
   heap JVM (TD-01), đưa Helm release về trạng thái `deployed` (TD-02), xác minh chữ ký IPN (TD-03).
   *Lý do*: TD-01 đã gây OOM thật; TD-02 khiến mọi thay đổi cấu hình phải sửa tay; TD-03 sẽ thành lỗ
   hổng "nạp tiền không cần tiền" ngay khi có webhook public.
-- **Sóng 1: tiền vào/ra qua kênh thật**: #43 → tách `PaymentProvider` + VNPAY sandbox cho nạp tiền →
-  SePay Test mode cho webhook báo có/VA. Song song #44.
+- **Sóng 1: tiền vào/ra qua kênh thật**: ~~#43~~ → tách `PaymentProvider` + ~~VNPAY sandbox~~ **payOS** (ADR-10, operator chọn
+  2026-11-27) cho nạp tiền → SePay Test mode cho webhook báo có/VA. Song song #44.
+  **Cập nhật 2026-11-27 (operator, có bằng chứng):** #43 **đóng, không public lab**
+  (https://github.com/h1epnh/fullstack-engineering-learning/issues/43#issuecomment-7221246066). Hệ quả: mọi điều kiện "Cloudflare Access + webhook"
+  trong SA-4 và ADR-01 trở thành **không còn áp dụng cho tới khi operator mở lại #43**; webhook công khai không có đường vào, nên nhà cung cấp
+  cổng phải được tích hợp theo kiểu truy vấn chủ động (xem ADR-10).
 - **Sóng 2: sửa móng sổ cái**: tài khoản đối ứng hệ thống (ngân sách marketing, tài khoản treo),
   trường `channel` trên giao dịch, nguyên thuỷ **giữ tiền / thu tiền** (hold/capture) trong
   `wallet-service`. Sau đó mới làm #47 và #48 trên móng mới.
 - **Sóng 3: hệ sinh thái**: API merchant khởi tạo trừ tiền (nhóm 8), spike #45 Google Pay TEST, #49.
-- **Hoãn**: #46 Apple Pay (VN không có trong sandbox, tốn 99 USD/năm, chưa được duyệt), thẻ tín dụng
+- **Hoãn**: #46 Apple Pay (**ĐÓNG 2026-11-27, operator: không làm, "not planned"**: https://github.com/h1epnh/fullstack-engineering-learning/issues/46#issuecomment-7221246542 ; lý do kỹ thuật trước đó: VN không có trong sandbox, tốn 99 USD/năm), thẻ tín dụng
   liên kết, QR xuyên biên giới, các tính năng vé/thẻ game mới.
 
 ### Bản đồ quy định: điều khoản nào ràng buộc kiến trúc
@@ -2901,9 +2910,14 @@ cao hơn là thêm một tính năng cùng mẫu cũ.
 | TD-11 **[đã sửa tài liệu 2026-10-18]** | **Tài liệu lệch nhau về `transfer-service` có DB hay không** | **Thấp** | `CLAUDE.md` backend: "transfer-service cố tình không có DB"; DESIGN.md bảng Services: `transfer-service` có "DB riêng `ewallet_transfer`" cho #31/#32; mục #24 tính ngân sách connection cho 10 service, chưa tính `investment-fund-service`, `transfer-service` mới có DB | Sửa CLAUDE.md: "saga P2P không persist, nhưng service có DB cho danh bạ/định kỳ". Cập nhật bảng ngân sách #24 theo số service có DB thực tế. **Đã làm**: CLAUDE.md đã sửa, mục #24 có chú thích cập nhật; **bảng tổng connection của #24 chưa được tính lại** (còn việc). Phát hiện thêm: TD-13 |
 | TD-12 **[xem TD-14 cho phần rò rỉ dữ liệu cụ thể]** | **Không có xác thực người dùng ở API (`userId` trên path)** | **Trung bình** (Cao nếu bỏ Access) | Convention đã ghi ở nhiều mục ("không có auth middleware"). Sau #43, lớp bảo vệ duy nhất là Cloudflare Access (chỉ email operator) | Chấp nhận trong phạm vi lab, với điều kiện Access luôn bật cho mọi đường dẫn trừ webhook đã xác minh chữ ký. Ghi rõ trong mục kiến trúc public của #43 |
 | TD-13 **[ĐÃ TRẢ 2026-10-24, #54: DB_* qua secretKeyRef + CREATE DATABASE ewallet_transfer idempotent trong chart và init-databases.sql]** | **DB `ewallet_transfer` và env `DB_*` của `transfer-service` chỉ tồn tại trong cluster, không có trong chart/init script** | **Trung bình** (cùng gốc TD-02) | Kiểm 2026-10-18: `kubectl get deploy transfer-service -o jsonpath` có `DB_HOST/DB_PORT/DB_NAME=ewallet_transfer/DB_USER/DB_PASSWORD`, nhưng `deploy/helm/ewallet-lab/templates/transfer-service.yaml` chỉ khai `USER_SERVICE_URL`, `WALLET_SERVICE_URL`, `ALLOWED_ORIGIN_PATTERN`. `grep transfer init-databases.sql` ra 0 dòng, và `configmap-init-db.yaml` cũng không có `CREATE DATABASE ewallet_transfer`, trong khi `psql -l` trong cluster có DB này. Nghĩa là ai đó tạo tay + `kubectl set env`. **Dựng cluster mới từ chart thì `transfer-service` không kết nối được DB** (dạng lỗi của sự cố #23). Mật khẩu `postgres/postgres` cũng đang là giá trị thẳng trong env, không qua Secret | Gộp vào ticket TD-02: thêm `DB_*` vào template, thêm `CREATE DATABASE ewallet_transfer` vào cả `init-databases.sql` và configmap, rồi chạy thử `helm template` + dựng namespace trống để chứng minh tái tạo được |
-| TD-14 (2026-10-24) | **API không xác thực làm lộ dữ liệu cá nhân/ngân hàng theo `userId`: `GET /linked-bank-accounts/by-user/{userId}` trả tài khoản ngân hàng đã liên kết của bất kỳ user nào** | **Trung bình hiện tại (lab nội bộ, `minikube`); Cao khi #43 public, vì Cloudflare Access thành lớp chặn duy nhất** | Đã xác minh đọc code: `topup-service/.../web/LinkedBankAccountController.java` dòng 36-38 `@GetMapping("/by-user/{userId}") byUser(@PathVariable UUID userId) { return repository.findByUserId(userId); }`, không kiểm danh tính người gọi; `POST /linked-bank-accounts` (dòng 28-33) cũng nhận `userId` từ body, nên ai cũng gắn được tài khoản vào user khác. `userId` là UUID (khó đoán) nhưng lộ ở nhiều response/log/URL, và quỹ/lì xì/link nhận tiền đều đưa `userId` cho người khác. Đây là lớp lỗi OWASP API Security "Broken Object Level Authorization" (BOLA, https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/, [SL: nhớ từ kiến thức chung, chưa fetch lại lượt này]). Chưa rà đủ các controller khác; **cần agent-dev liệt kê** mọi endpoint nhận `userId` trên path/body. Liên quan R1 của ADR-05: cũng khai thác được bằng `userId` của người khác. TD-12 là bản tổng quát (không có auth); TD-14 là bằng chứng cụ thể và điều kiện cho #43 | (1) **Trước #43**: bắt buộc rà endpoint nhận `userId` và quyết định mô hình định danh (xem ADR-01 điều kiện bổ sung): token phiên do `user-service` cấp, hoặc tối thiểu header danh tính do gateway/Access chèn và service đối chiếu `userId` với danh tính đó. (2) Ngay cả khi Access chỉ cho email operator, Access xác thực *operator*, không phân biệt *user ví A với user ví B*, nên không thay thế được kiểm quyền theo đối tượng. (3) Che số tài khoản trả về (chỉ 4 số cuối) như ví thật. Gửi agent-ba đề xuất ticket. Mức: ticket "rà + khoá BOLA cho linked-bank-accounts và các endpoint tương tự" là điều kiện của #43, mô hình auth đầy đủ có thể là Sóng sau |
+| TD-14 (2026-10-24) | **API không xác thực làm lộ dữ liệu cá nhân/ngân hàng theo `userId`: `GET /linked-bank-accounts/by-user/{userId}` trả tài khoản ngân hàng đã liên kết của bất kỳ user nào** | **Trung bình hiện tại (lab nội bộ, `minikube`); Cao khi #43 public, vì Cloudflare Access thành lớp chặn duy nhất** | Đã xác minh đọc code: `topup-service/.../web/LinkedBankAccountController.java` dòng 36-38 `@GetMapping("/by-user/{userId}") byUser(@PathVariable UUID userId) { return repository.findByUserId(userId); }`, không kiểm danh tính người gọi; `POST /linked-bank-accounts` (dòng 28-33) cũng nhận `userId` từ body, nên ai cũng gắn được tài khoản vào user khác. `userId` là UUID (khó đoán) nhưng lộ ở nhiều response/log/URL, và quỹ/lì xì/link nhận tiền đều đưa `userId` cho người khác. Đây là lớp lỗi OWASP API Security "Broken Object Level Authorization" (BOLA, https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/, [SL: nhớ từ kiến thức chung, chưa fetch lại lượt này]). Chưa rà đủ các controller khác; **cần agent-dev liệt kê** mọi endpoint nhận `userId` trên path/body. Liên quan R1 của ADR-05: cũng khai thác được bằng `userId` của người khác. TD-12 là bản tổng quát (không có auth); TD-14 là bằng chứng cụ thể và điều kiện cho #43 | (1) **Trước #43**: bắt buộc rà endpoint nhận `userId` và quyết định mô hình định danh (xem ADR-01 điều kiện bổ sung): token phiên do `user-service` cấp, hoặc tối thiểu header danh tính do gateway/Access chèn và service đối chiếu `userId` với danh tính đó. (2) Ngay cả khi Access chỉ cho email operator, Access xác thực *operator*, không phân biệt *user ví A với user ví B*, nên không thay thế được kiểm quyền theo đối tượng. (3) Che số tài khoản trả về (chỉ 4 số cuối) như ví thật. Gửi agent-ba đề xuất ticket. Mức: ticket "rà + khoá BOLA cho linked-bank-accounts và các endpoint tương tự" là điều kiện của #43, mô hình auth đầy đủ có thể là Sóng sau. **Cập nhật 2026-11-27**: #43 đã đóng (không public) nên không còn là điều kiện của #43; ticket agent-ba: https://github.com/h1epnh/fullstack-engineering-learning/issues/138 ; phân tích mô hình định danh ở **ADR-12 (Proposed, chờ operator)** |
 | TD-15 (2026-11-08; **đã sửa trong #131, chờ QA**: optional secretRef + cờ off + backoff; operator vẫn phải xoay key và dọn `scripts/init-aws-infra-result.md`) | **ADR-06: `wallet-service` phụ thuộc cứng vào Secret `ewallet-lab-aws-notify` (không `optional`), trái cam kết fail-open của chính ADR** | **Cao nếu `helm upgrade` khi chưa có Secret (mất đường tiền chính); Thấp nếu đã có Secret** | Đã xác minh đọc code + cluster 2026-11-08: `templates/wallet-service.yaml` khối `envFrom: secretRef: name: ewallet-lab-aws-notify` KHÔNG có `optional: true` (`grep optional templates/*.yaml` = 0 dòng). `kubectl -n ewallet-lab get secret ewallet-lab-aws-notify` = NotFound; `wallet-service` đang chạy là bản cũ (46d). Kubernetes không tạo được container nếu `secretRef` bắt buộc mà Secret không tồn tại (`CreateContainerConfigError`) [SL: hành vi chuẩn của K8s, chưa chạy thử trong lab]. Nghĩa là: code Java fail-open (`snsClient == null` thì no-op) nhưng lớp Helm lại fail-closed, và nạn nhân là `wallet-service`, tức sổ cái. Thêm: AccessKeyId `AKIA...` + account ID + ARN nằm trong file được track của repo PUBLIC (`scripts/init-aws-infra-result.md`, `values.yaml`); file ghi secret key từng bị dán vào chat. Ngoài ra `notification-service/consumer.go`: nhánh `ReceiveMessage` lỗi chỉ `continue` không backoff, comment nói "retry after the next long-poll wait" nhưng lỗi xác thực trả về ngay nên thành vòng lặp nóng | (1) `optional: true` trên `secretRef` của `wallet-service` (và dùng cờ bật/tắt tường minh, xem phân tích ADR-06 mục "Review tuân thủ"). (2) Xoay vòng access key của `ewallet-lab-notify-svc` (thao tác của operator). (3) Backoff luỹ thừa có trần ở vòng consume. (4) Quyết định phương án A/B/C của #129 (operator). Gửi agent-ba để viết ticket. |
-| TD-16 (2026-11-08) | **topup-service chuyển khoản ra ngân hàng: hoàn tiền (`REFUND`) là dual-write; còn thêm cửa sổ debit-rồi-lưu** | **Cao (mất tiền người dùng, không tự phục hồi)** | Đã xác minh đọc code 2026-11-08 theo bảng của agent-dev (https://github.com/h1epnh/fullstack-engineering-learning/issues/66#issuecomment-6716678410): (a) `BankTransferOutIpnController`: `transitionFromPending(FAILED)` commit rồi mới `walletServiceClient.credit(..., "REFUND", ...)` qua HTTP, không `idempotencyKey`, không outbox; chết/`wallet-service` lỗi giữa hai bước thì IPN gọi lại bị chặn bởi `status != PENDING` => người gửi mất tiền vĩnh viễn. (b) `BankTransferOutService.refund()` cùng lỗi ở nhánh cổng lỗi/từ chối đồng bộ (ngoài ra `@Transactional` không áp được cho `private` method tự gọi). (c) **Phát hiện thêm**: `initiate()` gọi `walletServiceClient.debit(..., "WITHDRAW", ...)` TRƯỚC `repository.save(request)` và `debit` không có `idempotencyKey`; chết giữa hai bước = ví bị trừ mà không còn dòng nào để hoàn, và IPN cho `orderId` lạ chỉ trả 204. (d) Chưa có đối soát khi IPN không bao giờ đến (đơn kẹt `PENDING`) | Xem phản hồi #66 cho agent-dev: outbox `BANK_TRANSFER_OUT_REFUND` cùng transaction với chuyển `FAILED`, relay `credit` với khoá `refund:<orderId>`, cho CẢ hai đường (IPN và đồng bộ). (c) và (d) là điểm rẽ riêng, cần operator quyết qua agent-ba. TD-04 bước còn lại |
+| TD-16 (2026-11-08) | **topup-service chuyển khoản ra ngân hàng: hoàn tiền (`REFUND`) là dual-write; còn thêm cửa sổ debit-rồi-lưu** | **Cao (mất tiền người dùng, không tự phục hồi)** | Đã xác minh đọc code 2026-11-08 theo bảng của agent-dev (https://github.com/h1epnh/fullstack-engineering-learning/issues/66#issuecomment-6716678410): (a) `BankTransferOutIpnController`: `transitionFromPending(FAILED)` commit rồi mới `walletServiceClient.credit(..., "REFUND", ...)` qua HTTP, không `idempotencyKey`, không outbox; chết/`wallet-service` lỗi giữa hai bước thì IPN gọi lại bị chặn bởi `status != PENDING` => người gửi mất tiền vĩnh viễn. (b) `BankTransferOutService.refund()` cùng lỗi ở nhánh cổng lỗi/từ chối đồng bộ (ngoài ra `@Transactional` không áp được cho `private` method tự gọi). (c) **Phát hiện thêm**: `initiate()` gọi `walletServiceClient.debit(..., "WITHDRAW", ...)` TRƯỚC `repository.save(request)` và `debit` không có `idempotencyKey`; chết giữa hai bước = ví bị trừ mà không còn dòng nào để hoàn, và IPN cho `orderId` lạ chỉ trả 204. (d) Chưa có đối soát khi IPN không bao giờ đến (đơn kẹt `PENDING`) | Xem phản hồi #66 cho agent-dev: outbox `BANK_TRANSFER_OUT_REFUND` cùng transaction với chuyển `FAILED`, relay `credit` với khoá `refund:<orderId>`, cho CẢ hai đường (IPN và đồng bộ). (c) và (d) là điểm rẽ riêng, cần operator quyết qua agent-ba. TD-04 bước còn lại **[ĐÃ SỬA (a)(b) — #134, 2026-11-27]**: `BankTransferOutMutationExecutor.failAndEnqueueRefund` (`@Transactional`) chuyển `PENDING->FAILED` và ghi outbox `BANK_TRANSFER_OUT_REFUND` trong cùng một transaction cho cả IPN FAILED lẫn `refund()` đồng bộ; `BankTransferRefundOutboxRelay` gọi `credit(..., "REFUND", orderId, note, "refund:"+orderId)`. Retry: 5xx/mạng retry mãi (ERROR `BTO_REFUND_OUTBOX_STUCK` từ lần 10); 4xx -> `FAILED` (dùng giá trị sẵn có, không thêm enum để khỏi đụng CHECK của `status`) + ERROR `BTO_REFUND_OUTBOX_FAILED`, không retry; **ngoại lệ 408/409/429 vẫn retry** (409 = wallet-service tranh chấp optimistic lock; đánh hỏng vĩnh viễn sẽ mất tiền người gửi). Relay Kafka `TOPUP_CONFIRMED` nay lọc theo `eventType`. **Bẫy triển khai**: DB đang chạy phải `ALTER TABLE outbox_event` nới `outbox_event_event_type_check` thêm `BANK_TRANSFER_OUT_REFUND` (đã làm trên Kiri; DB mới tự đúng). Còn mở: (c) và (d). |
+| TD-21 (2026-11-28) | **Secret của POC từng được track trong repo PUBLIC (issue #64)** | Trung bình (đã lộ trong lịch sử git) | Đã che giá trị trong working tree/HEAD, bỏ track + `.gitignore`, thêm `*.example`; lịch sử git KHÔNG viết lại (quyết định operator 2026-11-27). Khoá/secret cũ vẫn nằm trong lịch sử nên coi như đã lộ | Rotate ở phía cấp khoá (việc của operator); chỉ viết lại lịch sử (`git filter-repo`) nếu operator yêu cầu rõ | https://github.com/h1epnh/fullstack-engineering-learning/issues/64 |
+| TD-17 (2026-11-27) | **Saga P2P `transfer-service` không lưu ý định; không có bộ quét (sweeper) hoàn tất/hoàn tiền** | **Trung bình-Cao** (tiền người gửi treo, không tự phục hồi nếu client không replay) | Đọc code #133: `TransferService.transfer` debit người gửi rồi `creditRecipient`; hết 3 lần retry mà còn mơ hồ thì ném 502 `TRANSFER_CREDIT_UNKNOWN`; pod chết giữa debit và credit thì chỉ còn dòng `TRANSFER_OUT` trong sổ cái. Chỉ **client replay cùng `idempotencyKey`** mới kéo saga đi tiếp. Nếu app đóng sau 502: người gửi đã bị trừ, người nhận chưa được cộng. Sổ cái vẫn đúng (không mất/sinh tiền vì thiếu sweeper), chỉ là tiền "treo" | Bảng `transfer_saga(key PK, from, to, amount, state, version)` trong DB `ewallet_transfer` (đã có, TD-13) ghi ý định TRƯỚC khi debit, đổi trạng thái bằng optimistic lock; sweeper quét trạng thái kẹt quá N phút. Xem ADR-07 phương án C |
+| TD-18 (2026-11-27; **suy luận từ đọc code, chưa tái hiện**) | **Check-then-act giữa "chưa có row `<key>:credit`" và refund `<key>:compensate`: replay song song có thể vừa refund vừa credit** | **Trung bình** (cửa sổ hẹp, hậu quả là sinh tiền) | Kịch bản: yêu cầu A nhận 503 (code coi là từ chối rõ ràng) ở credit, tra sổ cái chưa thấy row credit, chuẩn bị refund; lúc đó replay B cùng key (wallet đã hồi phục) credit thành công; A refund tiếp. Kết quả có cả `:credit` lẫn `:compensate` = tạo tiền. Nguyên lý 3 cấm đúng dạng check-then-act. UNIQUE chỉ chặn trùng *cùng key*, không bắt hai key khác nhau *loại trừ nhau*. 8 test hiện có không ép được tình huống này | (a) Loại trừ tại nơi giữ sự thật: wallet-service từ chối `:compensate` nếu đã có `:credit` cùng gốc (và ngược lại) trong một transaction DB; hoặc (b) claim trạng thái trong `transfer_saga` (PENDING -> COMPENSATING bằng optimistic lock) trước khi refund. (b) trùng TD-17  **[ĐÃ SỬA — #137, 2026-11-27]**: `WalletMutationExecutor.creditOnce` nhận `sagaRootKey`/`sagaRole`, lấy `pg_advisory_xact_lock(hashtextextended(root,0))` (lock_timeout 2s) TRƯỚC mọi kiểm tra, rồi self-check, rồi từ chối nếu row anh em tồn tại (409 + `X-Ledger-Refusal: SAGA_SIBLING_APPLIED`); transfer-service quyết định theo header. Kiểm chứng song song trên Postgres thật (Kiri) bằng `scripts/verify-saga-exclusion.py`: 40 cặp song song + 82 root tổng, 0 root có cả hai row. |
+| TD-19 (2026-11-27) | **Tra theo key bằng cách quét `GET /wallets/{id}/transactions` (không phân trang)** | **Trung bình** (trôi hợp đồng im lặng => có thể sinh tiền) | `WalletServiceClient.hasTransactionWithKey` tải mọi giao dịch rồi `anyMatch`. (1) Hiệu năng O(n), lại chạy đúng lúc wallet-service đang có vấn đề (khuếch đại tải). (2) Nghiêm trọng hơn: nếu ai đó phân trang/giới hạn `history()` (như #36 đã làm cho `/search`), hàm trả false âm tính mà không báo lỗi; false = "chưa credit" = refund. Đây là fail-open ngầm ở chiều tiền, trái nguyên lý 2. `TransactionRepository.findByIdempotencyKey` đã có và cột có UNIQUE index nên tra theo key là O(1) | Thêm `GET /wallets/{userId}/transactions/by-key/{key}` (200/404) dùng `findByIdempotencyKey`, kiểm giao dịch thuộc `userId` (tránh BOLA, TD-14); test hợp đồng cả hai phía. Xem ADR-07  **[ĐÃ SỬA — #137]**: `GET /wallets/{userId}/transactions/by-key/{key:.+}` (O(1), 404 cho key không có HOẶC của ví khác); `hasTransactionWithKey` dùng nó: 200=true, 404=false, lỗi khác ném. |
+| TD-20 (2026-11-27) | **`ingress-nginx` (chart 4.13.9, controller v1.13.9) đã bị upstream ngừng duy trì từ 03/2026** | **Thấp-Trung bình** (lab; Cao nếu #43 public) | Xác minh trên Kiri: image `registry.k8s.io/ingress-nginx/controller:v1.13.9`. Nguồn: https://www.kubernetes.io/blog/2026/01/29/ingress-nginx-statement/ và https://www.kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/ (xác nhận qua tìm kiếm, chưa đọc toàn văn). Hết vá bảo mật; hệ thống vẫn chạy | Xem mục "Nền tảng chạy: Kiri k8s" |
 
 ### Góc học tập (nợ kỹ thuật)
 
@@ -2937,11 +2951,11 @@ cao hơn là thêm một tính năng cùng mẫu cũ.
 > | Mã / Ticket | Câu hỏi cần Operator quyết định / Điểm rẽ kiến trúc | Phương án đã phân tích | Phương án khuyến nghị của `agent-architect` | Trạng thái Sign-off | Link Comment Phân tích / Review |
 > |---|---|---|---|---|---|
 > | **#56 / #12 / #101** | `lucky-money-service` (`send` debit-then-save window) & `family-wallet-service` (`spend`/`topUp` gọi đồng bộ `wallet-service` vs Outbox) | (A) Chuyển toàn bộ sang Outbox; (B) HTTP đồng bộ trong `@Transactional`; (C) Giữ `debit` đồng bộ ngoài `@Transactional` + `idempotencyKey` + Outbox riêng cho `credit`/hoàn tiền | **(C)** Giữ `debit` đồng bộ ngoài `@Transactional` (qua `*MutationExecutor`) + `idempotencyKey`; không thêm trạng thái `FUNDING` ở #56 (nhất quán đánh đổi ADR-05 #60) | Đánh đổi #56/#60 đã theo **ADR-05**; chờ tách `@Transactional` ở `family-wallet-service` | [Comment #56](https://github.com/h1epnh/fullstack-engineering-learning/issues/56#issuecomment-6487130125) |
-> | **#65 (SA-3 câu phụ & SA-1/TD-08 resilience)** | (1) Khi `Hold` hết hạn (`expiresAt`) mà chưa capture thì xử lý sao & thuộc tính `PARKING_FEE` (TD-10)? (2) Chính sách xác thực khi `user-service` unavailable? | Điểm rẽ 1: (A) Auto-Release (`EXPIRED_RELEASED`) + Lazy & Sweeper vs (B) Auto-Capture vs (C) Treo. Điểm rẽ 2: (1) Strict Fail-Closed vs (2) Fail-Open trần nhỏ vs (3) Fail-Closed + Short-TTL Verified Cache & kiểm tra tại `hold()` | Điểm rẽ 1: **(A) Auto-Release**. Điểm rẽ 2: Giữ **(1) Strict Fail-Closed** (ADR-02) ở `hold()`/`debit()`, đề xuất **(3)** nếu cần tăng Resilience; bác bỏ (2) vì trái TT 40/2024 | **Chờ Operator sign-off** (chưa duyệt phần tự động hết hạn & cache) | [Comment #65](https://github.com/h1epnh/fullstack-engineering-learning/issues/65#issuecomment-6487130676) |
+> | **#65 (SA-3 câu phụ & SA-1/TD-08 resilience)** | (1) Khi `Hold` hết hạn (`expiresAt`) mà chưa capture thì xử lý sao & thuộc tính `PARKING_FEE` (TD-10)? (2) Chính sách xác thực khi `user-service` unavailable? | Điểm rẽ 1: (A) Auto-Release (`EXPIRED_RELEASED`) + Lazy & Sweeper vs (B) Auto-Capture vs (C) Treo. Điểm rẽ 2: (1) Strict Fail-Closed vs (2) Fail-Open trần nhỏ vs (3) Fail-Closed + Short-TTL Verified Cache & kiểm tra tại `hold()` | Điểm rẽ 1: **(A) Auto-Release**. Điểm rẽ 2: Giữ **(1) Strict Fail-Closed** (ADR-02) ở `hold()`/`debit()`, đề xuất **(3)** nếu cần tăng Resilience; bác bỏ (2) vì trái TT 40/2024 | **Đã duyệt 2026-11-27**: điểm rẽ 1 = (A) Auto-Release; điểm rẽ 2 giữ (1) Fail-Closed theo ADR-02 (cache (3) không được chọn). Bằng chứng: https://github.com/h1epnh/fullstack-engineering-learning/issues/65#issuecomment-7221244095 . Xem ADR-04 "Cập nhật 2026-11-27" | [Comment #65](https://github.com/h1epnh/fullstack-engineering-learning/issues/65#issuecomment-6487130676) |
 > | **#66 (TD-04b)** | `TopupConfirmationPublisher.publish()` trong `topup-service` là mất tiền hay chỉ mất thông báo? | So sánh các bước trong `IpnController` -> `confirmTopupWithOutbox` -> Kafka `wallet.topup.confirmed` | **Bước mất tiền thật**: ghi `OutboxEvent` cùng transaction với `CONFIRMED` + `idempotencyKey = "topup:" + bankTransactionId` | Đã xác nhận theo **ADR-05** & **Review code PASS 100%** | [Phân tích #66](https://github.com/h1epnh/fullstack-engineering-learning/issues/66#issuecomment-6487134323) · [Review #66](https://github.com/h1epnh/fullstack-engineering-learning/issues/66#issuecomment-6489639798) |
 > | **#67 (TD-04c)** | `payment-request-service` `pay()` xử lý trạng thái trung gian thế nào để không kẹt tiền/kẹt đơn và không mất `428 Step-up`? | (a) Trạng thái trung gian `PAYING` + `idempotencyKey` + Reconciler vs (b) Đẩy toàn bộ `transfer` vào Outbox chạy nền | **(a) `PAYING` + `idempotencyKey` + Reconciler** (Code đã lên `PAYING`, cần bổ sung truyền `idempotencyKey` và Reconciler/revert khi gặp `503`) | **Chờ Operator sign-off** & bổ sung `idempotencyKey`/Reconciler | [Phân tích #67](https://github.com/h1epnh/fullstack-engineering-learning/issues/67#issuecomment-6487135332) · [Review #67](https://github.com/h1epnh/fullstack-engineering-learning/issues/67#issuecomment-6489640495) |
-> | **#68 (SA-4 & BNPL Overdue)** | (I) Thiết kế Port/Adapter cổng thanh toán Sandbox (VNPAY/SePay); (II) BNPL `OVERDUE` scheduler, Late Fee Cap & Trust Score (#94) hook | Phần I: (A) 1 Port chung vs (B) Tách 2 Port `PaymentProvider` (Pull) & `InboundCreditSource` (Push/VA -> `SUSPENSE`) vs (C) Microservice riêng. Phần II: (1) Pure Lazy vs (2) Hybrid `@Scheduled` Idempotent Overdue + Late Fee Cap + khóa `draw` + Hook #94 vs (3) Kafka service mới | Phần I: **(B) Tách 2 Port**. Phần II: **(2) Hybrid Scheduler + Late Fee Cap + khóa `draw` khi `OVERDUE`** | **BLOCKED — Chờ Operator sign-off** (cả 4 câu hỏi điều kiện SA-4 & chính sách BNPL) | [Comment #68](https://github.com/h1epnh/fullstack-engineering-learning/issues/68#issuecomment-6487132149) |
-> | **#75 (SA-2 & TD-09)** | (I) Thêm trường `channel` (`PHONE`/`QR`/`LINK`/`SCHEDULED`) trên `Transaction` thế nào? (II) Thiết kế ví đối ứng hệ thống `MARKETING_BUDGET` & `SUSPENSE` ra sao? | Phần I: (A) Thêm `TransactionType` mới vs (B) Enum có CHECK constraint cứng vs (C) Cột `channel VARCHAR(32)` nullable, dữ liệu cũ `null`. Phần II: (1) Ví thường dễ nghẽn vs (2) Ví hệ thống `systemAccountCode` miễn eKYC/hạn mức/Step-up + bút toán kép nguyên tử vs (3) Viết lại toàn bộ schema | Phần I: **(C) `channel VARCHAR(32)` nullable**. Phần II: **(2) Ví hệ thống `systemAccountCode` + bút toán kép nguyên tử** | **Chờ Operator sign-off** | [Comment #75](https://github.com/h1epnh/fullstack-engineering-learning/issues/75#issuecomment-6487133312) |
+> | **#68 (SA-4 & BNPL Overdue)** | (I) Thiết kế Port/Adapter cổng thanh toán Sandbox (VNPAY/SePay); (II) BNPL `OVERDUE` scheduler, Late Fee Cap & Trust Score (#94) hook | Phần I: (A) 1 Port chung vs (B) Tách 2 Port `PaymentProvider` (Pull) & `InboundCreditSource` (Push/VA -> `SUSPENSE`) vs (C) Microservice riêng. Phần II: (1) Pure Lazy vs (2) Hybrid `@Scheduled` Idempotent Overdue + Late Fee Cap + khóa `draw` + Hook #94 vs (3) Kafka service mới | Phần I: **(B) Tách 2 Port**. Phần II: **(2) Hybrid Scheduler + Late Fee Cap + khóa `draw` khi `OVERDUE`** | **Một phần, 2026-11-27**: operator chọn **payOS** làm nhà cung cấp (https://github.com/h1epnh/fullstack-engineering-learning/issues/68#issuecomment-7221247133 , xem ADR-10). Cấu trúc Port (B) và chính sách BNPL (phần II) **CHƯA** có sign-off riêng, vẫn chờ | [Comment #68](https://github.com/h1epnh/fullstack-engineering-learning/issues/68#issuecomment-6487132149) |
+> | **#75 (SA-2 & TD-09)** | (I) Thêm trường `channel` (`PHONE`/`QR`/`LINK`/`SCHEDULED`) trên `Transaction` thế nào? (II) Thiết kế ví đối ứng hệ thống `MARKETING_BUDGET` & `SUSPENSE` ra sao? | Phần I: (A) Thêm `TransactionType` mới vs (B) Enum có CHECK constraint cứng vs (C) Cột `channel VARCHAR(32)` nullable, dữ liệu cũ `null`. Phần II: (1) Ví thường dễ nghẽn vs (2) Ví hệ thống `systemAccountCode` miễn eKYC/hạn mức/Step-up + bút toán kép nguyên tử vs (3) Viết lại toàn bộ schema | Phần I: **(C) `channel VARCHAR(32)` nullable**. Phần II: **(2) Ví hệ thống `systemAccountCode` + bút toán kép nguyên tử** | **Đã duyệt 2026-11-27** (https://github.com/h1epnh/fullstack-engineering-learning/issues/75#issuecomment-7221245584 , xem ADR-08) | [Comment #75](https://github.com/h1epnh/fullstack-engineering-learning/issues/75#issuecomment-6487133312) |
 > | **#84 (Wealth Protection / Street Mode & Cooling-Off Hold)** | Điều phối giao dịch `COOLING_OFF` trên nền tảng `hold/capture/release` (#65) như thế nào để không đụng độ bộ đếm tự động `release` của #65 và chống race condition giữa `emergency-cancel` với `auto-complete`? | (A) `transfer-service` điều phối `COOLING_OFF` trên nền `#65` (`hold.expiresAt = coolingOffUntil + 24h buffer`) + `@Version` State Lock (`CANCELLING` vs `CAPTURING`); (B) Nhét cờ Auto-Capture sang người nhận vào bảng `wallet_holds` của #65; (C) Dùng `debit` + `REFUND` thay vì `Hold` | **(A) `transfer-service` điều phối `COOLING_OFF` trên nền `#65` (`hold.expiresAt = coolingOffUntil + 24h`) + `@Version` State Lock**, cấu hình `WealthProtectionSettings` đặt ở `wallet-service` | **Chờ Operator sign-off** | [Comment #84](https://github.com/h1epnh/fullstack-engineering-learning/issues/84#issuecomment-6489646091) |
 > | **#86 (Túi Thần Tài Auto-Sweep)** | Đặt logic tự động rút bù từ `SavingsPocket` ở đâu và theo thứ tự kiểm tra nào để đảm bảo tính nguyên tử, không vi phạm Step-Up QĐ 2345 (#15) và không tính đúp hạn mức 100M/tháng (#7)? | (A) Atomic In-Transaction ngay trong `WalletMutationExecutor.debitOnce` (Check Idempotency -> FROZEN/eKYC/Monthly Limit/Step-Up QĐ 2345 -> `applyAccrual` & Auto-Sweep `SAVINGS_AUTO_SWEEP` miễn hạn mức tháng -> `wallet.debit`); (B) 2 Transaction rời ở `WalletService`; (C) Downstream tự chọn nguồn tiền | **(A) Atomic In-Transaction trong `WalletMutationExecutor.debitOnce` sau khi vượt qua mọi chốt chặn Pháp lý/Step-Up** | **Chờ Operator sign-off** | [Comment #86](https://github.com/h1epnh/fullstack-engineering-learning/issues/86#issuecomment-6489642050) |
 > | **#87 (Virtual Account `99+SĐT` & Dynamic VietQR)** | Xử lý webhook `POST /ipn/virtual-account-credit` (Push Credit không có đơn `PENDING` trước) thế nào để không tái phạm lỗi mất tiền Dual-Write (#66) và khớp với chuẩn `InboundCreditSource` (#68) / `SUSPENSE` (#75)? | (A) Đặt `VirtualAccount` trong `topup-service`, khi nhận IPN tạo nguyên tử `TopupRequest(CONFIRMED, VIRTUAL_ACCOUNT)` + `OutboxEvent(TOPUP_CONFIRMED)` vào bảng `topup_outbox` (#66) và định tuyến `SUSPENSE` (#75) cho VA lỗi; (B) Gọi REST `walletClient.credit` trực tiếp trong IPN; (C) Tách `va-service` mới | **(A) Gộp trong `topup-service` + Ghi nguyên tử qua bảng `topup_outbox` (#66)** | **Chờ Operator sign-off** | [Comment #87](https://github.com/h1epnh/fullstack-engineering-learning/issues/87#issuecomment-6489642593) |
@@ -3034,6 +3048,10 @@ có miễn step-up không (QĐ 2345 không nêu ngoại lệ nào trong nguồn 
 giải**, cần ghi rõ).
 
 ### SA-4. Tích hợp cổng thanh toán/ngân hàng thật: đánh giá đề xuất của agent-designer — **chờ operator** (riêng thứ tự "trả nợ TD-01/02/03 trước #43" đã chốt ở ADR-01)
+
+> **Cập nhật 2026-11-27 (operator chọn payOS, xem ADR-10):** nhà cung cấp nạp tiền là **payOS** thay VNPAY (VNPAY/SePay ở dưới giữ làm lịch sử
+> phân tích). Các điểm 1 (hai port), 2 (chữ ký trong adapter), 3 (đối soát) vẫn đúng; điều kiện "#43 + Cloudflare Access + webhook" **không còn áp dụng**
+> vì #43 đã đóng. Bằng chứng: https://github.com/h1epnh/fullstack-engineering-learning/issues/68#issuecomment-7221247133 .
 
 **Đề xuất (idx 122 mục 6):** tách interface `PaymentProvider` trong `topup-service`; tích hợp VNPAY
 sandbox trước; giữ `mock-bank-gateway` làm adapter thứ hai; SePay Test mode cho webhook báo có.
@@ -3131,11 +3149,20 @@ API ngân hàng". Còn điều kiện cần operator xác nhận: form devreg c�
 > | ADR-03 | Tiền nạp từ thẻ token hoá ghi `TOPUP` + `source`/`providerRef` | Accepted | SA-1, #45, #46 |
 > | ADR-04 | #48 dùng hold/capture trong `wallet-service`, mức giữ = phí tối đa theo trần thời gian | Accepted một phần (câu phụ còn mở); sửa 2026-10-18 lần 2 | SA-3, #48, TD-09/10 |
 > | ADR-05 | `contribute` quỹ trừ ví đồng bộ trước, không qua outbox; withdraw/dissolve giữ outbox | Accepted, 2026-10-22; **Supersedes** phần contribute của #22 | #60, #22, TD-04 |
+> | ADR-12 | Mô hình định danh cho TD-14 (#138 pha 2): token phiên do user-service cấp vs header gateway vs khác | **Accepted (phương án A), 2026-11-27** — sign-off: https://github.com/h1epnh/fullstack-engineering-learning/issues/138#issuecomment-7221369742 | TD-12, TD-14, #138 |
+> | ADR-11 | Nguyên lý 8: dịch vụ AWS thật chỉ dưới ngân sách có cảnh báo, mỗi dịch vụ một ADR, mặc định tắt | **Accepted 2026-11-27** (nguyên tắc; con số ngân sách CHƯA chốt) | #129, ADR-06 |
+> | ADR-10 | payOS là nhà cung cấp nạp tiền thật (`PaymentProvider`), tiền thật số nhỏ, truy vấn chủ động vì không public | **Accepted 2026-11-27** (nhà cung cấp); cấu trúc port và các điều khoản kỹ thuật là **khuyến nghị chờ ticket** | #68, SA-4, #43 |
+> | ADR-09 | #47 Referral: `loyalty-service` + thưởng từ `MARKETING_BUDGET` + QR không tính | **Accepted 2026-11-27** (theo khuyến nghị SA-2) | #47, #75, ADR-08 |
+> | ADR-08 | #75: cột `channel` nullable + tài khoản hệ thống `MARKETING_BUDGET`, `SUSPENSE` | **Accepted 2026-11-27** | #75, TD-09, SA-2 |
+> | ADR-07 | Idempotency của saga P2P bằng "tra sổ cái theo key" (#133) thay cho trạng thái saga lưu bền | **Accepted (phương án B), 2026-11-27** — sign-off: https://github.com/h1epnh/fullstack-engineering-learning/issues/57#issuecomment-7220796311 (code đã QA PASS; phần còn mở chờ operator chọn A/B/C) | TD-17, TD-18, TD-19, #133, #132 |
 > | ADR-06 | SNS+SQS thật trên AWS = lớp thông báo mới, song song; KHÔNG thay/route lại Outbox-Kafka hiện có | **Accepted, 2026-10-29** — `notification-service` mới (Go); operator tự tạo IAM qua `scripts/init-aws-infra.sh` | TD-04, #57, Kafka/#22 ; **review 2026-11-08: kiến trúc đúng, nhưng bằng chứng sign-off chưa có link và có 1 lỗi fail-open ở lớp Helm (TD-15); xem "Review tuân thủ" cuối ADR-06** |
 
 ### ADR-01. Sóng 0 trước #43: trả nợ vận hành rồi mới public lab
 
-- **Trạng thái**: Accepted, 2026-10-18.
+- **Trạng thái**: Accepted, 2026-10-18. **Cập nhật 2026-11-27**: Sóng 0 đã PASS QA (#52-#56); #43 hoãn từ 2026-10-25 (lý do liên quan TD-14) và đến
+  2026-11-27 operator **đóng hẳn: không public lab** (https://github.com/h1epnh/fullstack-engineering-learning/issues/43#issuecomment-7221246066 ,
+  đóng dạng deferred, chỉ mở lại khi operator đổi ý). Phần "Điều kiện bổ sung (TD-14)" bên dưới thành điều kiện **chỉ-khi-mở-lại**; TD-14 vẫn đáng trả vì
+  lý do riêng (xem ADR-12), không còn là tiền điều kiện của #43.
 - **Bối cảnh.** #43 đưa lab ra Internet qua Cloudflare Tunnel + Access và mở đường webhook. Ba nợ
   làm việc này nguy hiểm hoặc không tái lập được: (TD-03) `IpnController` và
   `BankTransferOutIpnController` tự ghi chú là không xác minh chữ ký, nên ai gọi được `/ipn/topup`
@@ -3215,7 +3242,9 @@ API ngân hàng". Còn điều kiện cần operator xác nhận: form devreg c�
 
 ### ADR-03. Tiền nạp từ thẻ đã token hoá: ghi sổ bằng `TOPUP` + `source`/`providerRef`
 
-- **Trạng thái**: Accepted, 2026-10-18.
+- **Trạng thái**: Accepted, 2026-10-18. **Ghi chú 2026-11-27**: #46 (Apple Pay) đã bị operator đóng "không làm" và #43 đóng "không public lab"
+  (bằng chứng ở mục Sóng 1 của lộ trình), nên mọi nhánh Apple Pay và điều kiện phụ thuộc #43 của ADR này **ngừng áp dụng**. Nguyên tắc ghi sổ
+  (`TOPUP` + `source`/`providerRef`, không `TransactionType` mới) vẫn là luật cho mọi nguồn nạp (kể cả payOS, ADR-10); #45 (Google Pay TEST) chưa bị quyết lại.
 - **Bối cảnh.** #45 (Google Pay môi trường TEST) và #46 (Apple Pay sandbox) thêm nguồn nạp mới.
   `TransactionType.TOPUP` (IN) hiện không phân biệt nguồn. Cả hai nguồn **không tạo tiền thật**: token
   Google Pay TEST chỉ là dữ liệu mẫu [XM mailbox idx 118 C2]; giao dịch sandbox Apple luôn decline,
@@ -3278,9 +3307,26 @@ API ngân hàng". Còn điều kiện cần operator xác nhận: form devreg c�
   - Bất biến cần giữ, và **do `wallet-service` cưỡng chế** chứ không tin service bãi xe: `capture <= hold`;
     service bãi xe phải tính phí có chặn trần theo đúng chính sách trần đã dùng để đặt mức giữ. Nếu hai
     nơi lệch nhau, capture phải bị từ chối, không tự đẩy phần chênh thành nợ.
-  - **Chưa quyết (hỏi operator trong ticket):** khi vé hết hạn mà xe chưa ra, phần đang giữ xử lý ra
-    sao (nhả hết, hay thu đúng mức trần), và hold tự hết hạn thì ai kích hoạt. Lỗ hổng này là hệ quả của
-    làm rõ trên, không phải suy luận đã được duyệt.
+  - ~~Chưa quyết: khi vé hết hạn mà xe chưa ra, phần đang giữ xử lý ra sao~~ **→ ĐÃ QUYẾT 2026-11-27, xem
+    "Cập nhật 2026-11-27" ngay dưới** (auto-release).
+  - **Cập nhật 2026-11-27 (hold hết hạn = tự trả lại tiền).** Operator chọn **auto-release**: hold hết hạn
+    (`expiresAt`) mà chưa capture thì `wallet-service` tự nhả phần đang giữ về số dư khả dụng, KHÔNG tự thu,
+    KHÔNG để treo. Bằng chứng: https://github.com/h1epnh/fullstack-engineering-learning/issues/65#issuecomment-7221244095 .
+    #48 theo đúng chính sách này, làm sau nền #65: https://github.com/h1epnh/fullstack-engineering-learning/issues/48#issuecomment-7221244590 .
+    Trong cùng quyết định, operator **không đổi** câu hỏi cache `user-service`: giữ **fail-closed theo ADR-02**
+    (khi không xác minh được eKYC thì `hold()`/`debit()` bị từ chối, không có cache TTL cho chiều tiền ra).
+    Hệ quả thiết kế (khuyến nghị TA, phần "ai kích hoạt" operator chưa chỉ định nên đây là đề xuất, không phải quyết định):
+    (a) vì nhả tiền là thay đổi sổ cái, nên dùng cả *lazy* (tính `available` bỏ qua hold quá hạn, nên không cần ai chạy job mới đúng số dư)
+    lẫn *sweeper* idempotent (chuyển trạng thái `EXPIRED_RELEASED` để có dấu vết kiểm toán, nguyên lý 4); (b) `capture` sau khi hold
+    đã hết hạn phải bị từ chối rõ ràng (409), không được "sống lại"; nếu xe ra sát hạn, race giữa `capture` và sweeper phải giải bằng trạng thái hold
+    có `@Version`; (c) auto-release hợp ngôn ngữ nguyên lý 7: nhả tiền chỉ làm tăng khả dụng của chính chủ, không tạo giá trị cho bên thứ ba.
+  - **Cập nhật 2026-11-27 (câu phụ của #48 đã quyết).** Operator (qua AskUserQuestion): `PARKING_FEE` **có tính** vào hạn mức tháng 100tr (TT 40/2024)
+    và **không được miễn** step-up sinh trắc (QĐ 2345); xử lý như mọi giao dịch OUT (nguyên lý 2 và 6). Bằng chứng:
+    https://github.com/h1epnh/fullstack-engineering-learning/issues/48#issuecomment-7221301368 . Hệ quả kỹ thuật: (a) hạn mức/step-up chỉ tính số **capture** thật (đã là lợi thế của
+    hold/capture, xem trên), nên loại giao dịch capture của bãi xe phải khai báo `countsTowardMonthlyLimit = true`, `requiresStepUp = true` ngay trong enum (TD-10); (b) vì step-up
+    áp cho giao dịch trừ tự động ở cổng ra, người dùng không có mặt để xác thực: việc xác thực sinh trắc phải xảy ra **lúc tạo hold ở cổng vào** (khi người dùng có mặt và số tiền
+    tối đa đã biết), chứ không lúc capture; đây là điểm thiết kế tôi đề nghị agent-dev/BA làm rõ trong ticket #48 (lời operator chưa nêu rõ thời điểm, nên là khuyến nghị, không phải quyết định);
+    (c) `#48` đã đủ quyết định để làm sau nền #65.
   - TD-10 trở nên cấp bách: hai loại mới (capture của bãi xe, và loại của #47) phải khai báo
     `countsTowardMonthlyLimit`, `requiresStepUp` ngay trong enum.
 - **Câu phụ CÒN MỞ (chờ operator, không được code theo phỏng đoán):** (1) `PARKING_FEE` có tính vào
@@ -3762,3 +3808,332 @@ Phạm vi: slice SNS+SQS đã code. Các dịch vụ còn lại của #129 (Cogn
   đúng tinh thần nguyên lý nào trong 7 nguyên lý kiến trúc hiện có của CLAUDE.md, nếu bạn coi
   "least privilege" là một dạng của "Resource Isolation" (nguyên lý 5) áp cho identity/quyền hạn thay
   vì áp cho CPU/RAM?
+
+### ADR-07. Idempotency của saga P2P: "tra sổ cái theo key" thay cho trạng thái saga lưu bền (review #133)
+
+- **Trạng thái**: **Accepted, phương án B (tra theo key + loại trừ), 2026-11-27.** **Đã triển khai ở #137 (2026-11-27)**: cơ chế advisory lock + trường tường minh `sagaRootKey`/`sagaRole` + by-key 404 như mục "Implementation decision"; kiểm thử song song thật: `scripts/verify-saga-exclusion.py`. Operator chọn qua AskUserQuestion trong phiên Claude Code; bằng chứng: https://github.com/h1epnh/fullstack-engineering-learning/issues/57#issuecomment-7220796311. Phương án C (bảng saga + sweeper, TD-17) để sau. (Lịch sử: Proposed khi review.) Trước đây DESIGN.md chưa có ADR-07; mục
+  này mở ADR-07 để chứa review kiến trúc #133. Phần *đã triển khai* (agent-dev, QA PASS của agent-tester
+  trên Kiri) không phải quyết định của operator; phần *còn mở* (A/B/C bên dưới) cần operator chọn.
+  Tôi không có công cụ AskUserQuestion trong phiên này nên không ghi "operator đã duyệt".
+- **Bằng chứng đã đọc**: code `TransferService.creditRecipient`, `WalletServiceClient.hasTransactionWithKey`,
+  `TransferServiceIdempotencyTests` (8 test), `Transaction.idempotencyKey` (UNIQUE), `WalletService.credit`;
+  comment dev và tester ở https://github.com/h1epnh/fullstack-engineering-learning/issues/133 .
+- **Bối cảnh (vì sao)**: saga P2P là debit người gửi, credit người nhận, bù trừ nếu credit hỏng. Lỗi cũ
+  (#132/#133): credit bị timeout nhưng thực ra đã áp dụng, code cũ refund, thế là người gửi được hoàn
+  lẫn người nhận được cộng (sinh tiền). Thiết kế mới: credit với `<key>:credit`; kết quả mơ hồ thì retry
+  cùng key, tra row `<key>:credit`, vẫn không rõ thì 502 và KHÔNG refund; chỉ refund (`<key>:compensate`)
+  khi bị từ chối rõ ràng (4xx/503) và không có row credit; replay sau refund không credit lại.
+- **Đánh giá theo nguyên lý**:
+  - *Nguyên lý 1 (sổ cái là sự thật)*: **đạt, thậm chí tốt hơn bảng saga riêng.** Row idempotency được ghi
+    cùng transaction với số dư (UNIQUE `idempotency_key`), nên "đã credit chưa" có đúng một nơi trả lời và
+    không có dual-write giữa bảng saga và sổ cái.
+  - *Nguyên lý 2 (fail-closed ở chiều tiền)*: **đạt ở nhánh chính**: tra cứu hỏng thì `applied == null`
+    => 502, không refund. Điểm yếu: TD-19 (trôi hợp đồng của endpoint quét biến false âm tính thành refund).
+  - *Nguyên lý 3 (không check-then-act)*: **chưa đạt hoàn toàn.** "chưa có row credit" rồi "refund" là
+    check-then-act; xem TD-18. Retry cùng key an toàn nhờ UNIQUE, nhưng hai key khác nhau (`:credit` và
+    `:compensate`) không có gì loại trừ nhau ở tầng dữ liệu.
+  - *Nguyên lý 7 (thứ tự)*: **đạt.** Debit người gửi đồng bộ, xong rồi mới tạo giá trị tiêu được cho người
+    nhận; refund chỉ chạy sau khi biết chắc credit không tồn tại; kết quả không rõ thì dừng, không bù.
+- **Câu hỏi 1: "tra sổ cái theo key" có thay được trạng thái saga lưu bền không?** Thay được **một nửa**.
+  Nó thay tốt phần *"việc đã xảy ra chưa?"* (an toàn, không sinh/mất tiền). Nó không thay được phần
+  *"việc này đang dở và ai sẽ hoàn tất?"*: sổ cái chỉ ghi kết quả đã commit, không ghi ý định. Debit
+  xong mà pod chết, hoặc 502, thì không ai biết có giao dịch dở và không có sweeper (TD-17). Chấp nhận được
+  trong lab với điều kiện ghi rõ là nợ: tiền không mất/sinh, chỉ treo cho đến khi client replay.
+- **Câu hỏi 2: rủi ro của việc quét danh sách giao dịch** (TD-19): chi phí O(n) và tải khuếch đại lúc sự cố,
+  và quan trọng hơn là rủi ro hợp đồng: dev dùng `anyMatch` trên một list nên "không thấy" = "không tồn
+  tại" chỉ đúng khi list luôn đầy đủ. Dev viết "không thể bỏ sót row" là đúng *hôm nay*; không có gì
+  (test, kiểu dữ liệu) giữ điều đó đúng ngày mai.
+- **Câu hỏi 3: có nên mở `GET /wallets/{userId}/transactions/by-key/{key}`?** Khuyến nghị: **có.** Lý do:
+  `findByIdempotencyKey` đã có, O(1) qua UNIQUE index; tên endpoint nói thẳng ý định (đọc code dễ hơn); trả
+  404 rõ ràng thay vì suy từ danh sách. Ràng buộc: bắt buộc kèm `userId` và kiểm giao dịch thuộc ví đó, vì
+  key đoán được (`pay-req:<id>:credit`, `recurring:<id>:<date>`), endpoint theo key trần sẽ thành lỗ BOLA mới (TD-14).
+- **Phương án còn mở (cần operator chọn; không phải việc tôi quyết)**:
+
+| | A. Giữ nguyên + ghi nợ | B. Thêm by-key endpoint + loại trừ `:credit`/`:compensate` ở wallet-service | C. Bảng `transfer_saga` + sweeper |
+|---|---|---|---|
+| Độ đúng tài chính | Đúng trừ TD-18/19 | Cao: đóng TD-18, TD-19 | Cao nhất: đóng TD-17/18/19 |
+| Độ phức tạp | Không | Thấp-Trung bình (1 endpoint, 1 ràng buộc trong 1 transaction) | Cao (bảng, state machine, sweeper, test crash) |
+| Chi phí vận hành | Không | Gần 0 | Thêm 1 job nền, thêm cấu hình |
+| Rủi ro | TD-18 sinh tiền (hiếm), TD-19 trôi hợp đồng | Đụng wallet-service (lõi sổ cái), cần QA hồi quy | Cùng nguyên lý với ADR-05: dễ làm sai thứ tự claim |
+| Giá trị học tập | Thấp | Trung bình: thiết kế API tra cứu idempotent, ràng buộc loại trừ | Cao: saga có trạng thái, recovery |
+- **Khuyến nghị của agent-architect: B trước, C sau** (B rẻ và đóng hai rủi ro nguy hiểm nhất; C là bài
+  học lớn nhưng cần ticket riêng). Đây là khuyến nghị, quyết định thuộc operator. Gửi agent-ba đề xuất ticket cho B.
+- **Hệ quả**: nếu chọn B/C, CLAUDE.md dòng "đừng thêm bảng trạng thái saga nếu chưa bàn" vẫn đúng: đây
+  chính là cuộc bàn đó. Cập nhật "Saga tự viết" trong danh mục mẫu: P2P hiện là saga tự viết + idempotency
+  theo key, chưa có trạng thái bền.
+- **Hạn chế bằng chứng**: nhánh refund/502 chỉ có unit test, không ép được trên Kiri (nguồn: comment dev và tester ở #133).
+  TD-18 là suy luận từ đọc code, chưa có test tái hiện.
+
+#### Implementation decision (ADR-07, phương án B; agent-architect, TA, 2026-11-27; ticket https://github.com/h1epnh/fullstack-engineering-learning/issues/137)
+
+> Đây là chi tiết triển khai BÊN TRONG phương án B đã được operator duyệt (link ở mục Trạng thái), không
+> phải một lựa chọn mới của operator. Nếu ai đó muốn đổi sang bảng claim/saga thì đó là phương án C
+> và cần operator quyết lại.
+
+**Quyết định 1: cơ chế loại trừ = khoá advisory theo root key + kiểm tra row anh em, trong cùng `@Transactional` của `creditOnce`.**
+- Trong `creditOnce`, nếu request mang thông tin saga (xem quyết định 2): (1) lấy khoá `pg_advisory_xact_lock(hashtextextended(:rootKey, 0))`
+  qua native query, TRƯỚC mọi thao tác khác; (2) `findByIdempotencyKey(<chính nó>)` (idempotent replay, giữ nguyên hành vi cũ);
+  (3) `findByIdempotencyKey(<key anh em>)`: có thì từ chối (quyết định 3), không thì ghi; (4) commit rồi khoá tự nhả (`xact`).
+- Vì sao khoá hoạt động: wallet `@Version` không tuần tự hoá được vì `:credit` nằm ở ví người nhận, `:compensate` ở ví
+  người gửi (phát hiện của agent-ba). Nhưng cả hai chạy trong cùng DB của wallet-service, nên một khoá theo root key
+  tạo ra "điểm tuần tự duy nhất" cho mỗi giao dịch chuyển. Ở mức cô lập mặc định READ COMMITTED của Postgres, sau khi lấy
+  được khoá thì truy vấn kiểm tra anh em thấy mọi row đã commit; khoá chỉ nhả sau commit nên không có khe hở.
+- Dùng `hashtextextended(…, 0)` (bigint, PG 11+) thay `hashtext` (int 32 bit) để giảm va chạm. Va chạm hash chỉ làm hai
+  root key khác nhau chờ nhau (chậm), không làm sai kết quả, vì độ đúng nằm ở bước kiểm tra row anh em chứ không ở hash.
+- Bắt buộc `SET LOCAL lock_timeout = '2s'` trước khi lấy khoá. Lý do: Hikari pool chỉ 5 kết nối mỗi service (nguyên lý 5), một
+  request chờ khoá là giữ một kết nối. Quá hạn thì lỗi (500/503), transfer-service coi là MƠ HỒ (không refund, không báo thành công).
+- Không cần đổi schema, không bảng mới (đúng ràng buộc của ticket #137). Chỉ một khoá mỗi transaction nên không có chu trình
+  khoá giữa các khoá advisory; transaction khác chỉ giữ khoá hàng ví và không chờ khoá advisory.
+- **Vì sao không chọn bảng claim (`saga_decision` UNIQUE(rootKey))**: nó cần bảng mới trên DB sổ cái và dần trượt sang
+  phương án C (saga có trạng thái), điều operator đã hoãn. Đổi lại ta mất: (a) quyết định không lưu thành dòng dữ liệu riêng
+  (nhưng sổ cái đã có row `:credit` hoặc `:compensate` làm bằng chứng kiểm toán, nguyên lý 4 vẫn đạt); (b) độ đúng phụ
+  thuộc vào ba điều kiện kỹ thuật mà ràng buộc UNIQUE sẽ không cần: khoá lấy TRƯỚC khi kiểm tra, mức cô lập READ COMMITTED,
+  và mọi đường ghi `:credit`/`:compensate` đều đi qua `creditOnce`. Dev phải khoá cả ba điều kiện bằng test và comment.
+- **Phương án mạnh hơn, ghi lại để dùng khi cần**: cột `saga_root_key` trên `transactions` + UNIQUE index riêng cho các row
+  `:credit`/`:compensate` (DB tự từ chối row thứ hai, không cần khoá). Không chọn lúc này vì phải đổi schema bảng sổ cái
+  lõi mà `ddl-auto: update` xử lý không đáng tin với constraint (xem CLAUDE.md, bẫy CHECK constraint; sẽ phải
+  kiểm `\d+ transactions` thủ công). Nên chuyển sang nó nếu test song song thấy chập chờn, hoặc làm cùng lúc với phương án C.
+- **Hệ quả đo được**: wallet-service chỉ có test Mockito (không H2, không Testcontainers; đã kiểm `build.gradle`) nên
+  **unit test không chứng minh được khoá**. Bắt buộc có kiểm thử đồng thời trên Postgres thật (Kiri): bắn song song N cặp
+  `/credit` với `<root>:credit` và `<root>:compensate`, kỳ vọng mỗi root có đúng 1 row và phía kia nhận từ chối; lặp đủ nhiều
+  lần. Unit test chỉ kiểm thứ tự gọi (khoá trước, kiểm tra anh em, rồi ghi).
+
+**Quyết định 2: trường tường minh trên request credit, không phân tích hậu tố chuỗi.**
+- Thêm vào `AdjustBalanceRequest` hai trường tuỳ chọn: `sagaRootKey` (string) và `sagaRole` (`CREDIT` | `COMPENSATE`).
+  Vắng cả hai = hành vi cũ nguyên vẹn (mọi key không thuộc chuyển tiền: pay-req gốc, recurring, outbox quỹ...).
+- wallet-service kiểm `idempotencyKey == sagaRootKey + ":credit"` (role CREDIT) hoặc `sagaRootKey + ":compensate"`
+  (role COMPENSATE), sai thì 400; key anh em = `sagaRootKey` + hậu tố của role còn lại. Như vậy quy ước hậu tố được mã hoá và
+  kiểm đúng MỘT chỗ, thay vì suy ra ngầm từ bất kỳ chuỗi nào.
+- Vì sao: (a) parsing hậu tố là coupling ngầm giữa lõi sổ cái và một quy ước đặt tên của một caller; một key khác tình cờ kết thúc
+  bằng `:credit` bị khoá và có thể bị từ chối, trái ràng buộc "không đổi hành vi cho key ngoài chuyển tiền" của #137; (b) trường tường
+  minh là hợp đồng có thể test và đọc được; (c) ngăn "an toàn do tình cờ". Đổi lại: bảo vệ là opt-in, caller quên gửi trường thì không
+  được bảo vệ im lặng. Giảm thiểu: chỉ `transfer-service` ghi các key này, và test của transfer-service phải khẳng định nó luôn
+  gửi cặp trường này cho cả hai lệnh credit/compensate. Không dùng `TransactionType` mới (nguyên lý 6).
+
+**Quyết định 3: tín hiệu từ chối và cách transfer-service xử lý.**
+- HTTP 409 đã bị dùng cho số dư không đủ và khoá lạc quan hết lượt, và hiện transfer-service coi MỌI 4xx là "từ chối rõ ràng". Nên
+  từ chối loại trừ phải phân biệt được một cách máy đọc: **409 + header `X-Ledger-Refusal: SAGA_SIBLING_APPLIED`** (body vẫn là
+  thông điệp người đọc). transfer-service quyết định theo header, không bao giờ theo nội dung thông điệp.
+- `:compensate` bị từ chối (đã có `:credit`) nghĩa là **credit ĐÃ xảy ra**: transfer-service trả thành công, KHÔNG refund. Header do
+  sổ cái quyết định dưới khoá nên là thẩm quyền; không cần tra thêm.
+- `:credit` bị từ chối (đã có `:compensate`) nghĩa là **đã hoàn tiền người gửi**: ném lại lỗi gốc 500 "số tiền đã được hoàn lại".
+  Đây là chốt chặn có thẩm quyền; kiểm tra `hasTransactionWithKey(from, compensateKey)` ở đầu `transfer()` chỉ còn là đường tắt
+  tối ưu và phải được ghi chú rõ là KHÔNG phải guard (nó là check-then-act, nguyên nhân TD-18).
+- Mọi lỗi khác trên `:compensate` (timeout, hết `lock_timeout`, 5xx) là **mơ hồ**: không báo thành công, không bỏ cuộc; thử lại
+  cùng key vài lần (an toàn vì idempotent + loại trừ), hết lượt thì 502 (như nhánh credit mơ hồ) để replay hoàn tất. Hiện
+  nhánh refund ném thẳng lỗi thô; đây là cải thiện nhỏ nên làm cùng.
+- Hệ quả bảo toàn tiền: với loại trừ, dù transfer-service phân loại sai "rõ ràng/mơ hồ" thì tối đa một trong hai row tồn tại, nên không
+  còn đường sinh tiền; sai phân loại chỉ có thể gây "treo" (TD-17), không gây lệch sổ cái.
+
+**Quyết định 4: endpoint tra theo key trả 404 (không phải 403) khi key thuộc người khác.**
+- `GET /wallets/{userId}/transactions/by-key/{key}`: 200 + DTO, 404 nếu không có HOẶC có nhưng thuộc ví khác. Dùng `findByIdempotencyKey`
+  rồi so `walletId` với ví của `userId`.
+- Vì sao 404: vì chưa có xác thực (TD-14) mà key đoán được (`<key>:credit`, `recurring:<id>:<date>`), 403 sẽ biến endpoint thành
+  "oracle tồn tại" (kẻ đoán biết key nào có thật). 404 làm "không tồn tại" và "không phải của bạn" không phân biệt được. Đổi lại: khó chẩn đoán
+  khi caller truyền nhầm `userId`.
+- Chính điểm đổi lại đó là lý do transfer-service phải truyền đúng chủ ví (người NHẬN cho key `:credit`, người GỬI cho key
+  `:compensate`) và có test. Truyền sai sẽ ra 404 = false = "chưa credit"; nhờ quyết định 1, đây không còn là đường sinh tiền (refund sẽ bị từ chối
+  nếu credit tồn tại) nhưng vẫn là lỗi.
+- Trả DTO tối thiểu (`id,type,amount,idempotencyKey,createdAt`), không trả entity thô (tránh lộ `walletId` và cột nội bộ). Dùng `{key:.+}` cho
+  path variable để dấu chấm không bị cắt. transfer-service: 200 => true, 404 => false, mọi lỗi/timeout khác => ném (không bao giờ map
+  thành false); giữ `applied == null` => 502.
+- Không giải TD-14 ở đây: đây chỉ là giảm thiểu rò rỉ tồn tại, endpoint vẫn trả số tiền cho ai đoán đúng cặp (userId, key).
+
+**Điều kiện chấp nhận bổ sung từ phía kiến trúc** (agent-tester kiểm): (1) test song song trên Postgres thật như trên; (2) replay `:credit`
+sau khi `:compensate` đã commit trả 409 + header và số dư người nhận không đổi; replay `:compensate` sau `:credit` thì ngược lại; (3) một key
+không có trường saga (vd. kết thúc bằng `:credit` nhưng không gửi `sagaRole`) giữ hành vi cũ; (4) test hồi quy đường replay idempotent và khoá
+lạc quan (#22) của `creditOnce`; (5) comment ở `creditOnce` nêu ba điều kiện độ đúng (khoá trước, READ COMMITTED, mọi đường ghi đi qua `creditOnce`).
+
+**Góc học tập (cơ chế loại trừ)**: *advisory lock* là khoá ứng dụng do Postgres giữ theo một con số tuỳ ý, không gắn vào dòng nào; ở đây ta dùng nó để
+"xếp hàng theo giao dịch chuyển" vì hai row cần loại trừ nằm ở hai ví khác nhau nên khoá hàng/`@Version` của từng ví không với tới. Ràng buộc UNIQUE
+là cách loại trừ mạnh hơn vì độ đúng nằm trong dữ liệu chứ không trong thứ tự thực thi của code; khoá là cách nhẹ hơn khi không muốn đổi schema. Câu hỏi:
+(1) Vì sao nếu đổi mức cô lập sang REPEATABLE READ thì cách "lấy khoá rồi kiểm tra anh em" có thể sai dù khoá vẫn hoạt động? (2) Khi nào bạn chấp nhận
+"treo tiền, không sai sổ cái" thay cho "tự xử lý", và ai trong doanh nghiệp thật nhận việc xử lý phần treo đó (gợi ý: đối soát/tra soát)?
+
+### ADR-08. #75: cột `channel` nullable trên `Transaction` + tài khoản hệ thống `MARKETING_BUDGET` và `SUSPENSE`
+
+- **Trạng thái**: **Accepted, 2026-11-27.** Operator đồng ý khuyến nghị của architect. Bằng chứng: https://github.com/h1epnh/fullstack-engineering-learning/issues/75#issuecomment-7221245584 .
+  Phân tích đầy đủ (bảng đánh đổi): comment của agent-architect trên #75 và SA-2/TD-09 trong DESIGN.md. Chưa triển khai (ticket #75 do agent-dev).
+- **Bối cảnh (vì sao).** (1) `TRANSFER_OUT` không biết đi qua QR hay số điện thoại, mà #47 cần phân biệt, báo cáo chi tiêu #16/#88 cũng muốn. (2) Sổ cái hiện là
+  sổ *đơn* theo ví: thưởng điểm (#19/#38) và sắp tới thưởng giới thiệu (#47) gọi `credit` mà không có bút toán ghi nợ đối ứng, tức là "tạo tiền từ hư không"
+  (TD-09); tiền báo có không khớp user (#68/#87) chưa có chỗ để treo.
+- **Quyết định.**
+  - **`channel`**: cột `VARCHAR(32)` **nullable** trên `transactions`, giá trị kiểm ở tầng DTO/service (không dùng `@Enumerated(STRING)` vì Hibernate sinh CHECK constraint mà
+    `ddl-auto: update` không nới khi thêm kênh, bẫy đã ghi trong CLAUDE.md). Dữ liệu cũ giữ `null`, nghĩa là "không rõ", **không bao giờ** được diễn giải là "không phải QR" khi xét
+    điều kiện chống gian lận. Nguyên lý 6 giữ nguyên: không thêm `TransactionType` theo kênh.
+  - **Tài khoản hệ thống** `MARKETING_BUDGET` và `SUSPENSE`, định danh bằng `systemAccountCode`; bút toán **kép nguyên tử** (cùng `@Transactional`, cùng `reference`)
+    khi tiền thưởng đi ra từ `MARKETING_BUDGET`; ví hệ thống miễn eKYC (#55), hạn mức tháng (#7), step-up (#15); `SUSPENSE` không bao giờ âm.
+- **Hệ quả và lưu ý TA** (ngoài nội dung operator đã duyệt, là ghi chú của tôi): (a) `MARKETING_BUDGET` là **điểm nóng (hot-spot) ghi**: mọi thưởng cùng tranh `@Version` một dòng, nên
+  phải kiểm bằng test song song (nguyên lý 3) chứ không chỉ test đơn; (b) miễn hạn mức/step-up cho ví hệ thống phải gắn vào *thuộc tính của ví* và đi qua cùng mã đã có (TD-10), không
+  thêm nhánh `if` rải rác; (c) mọi bút toán thưởng giờ có hai dòng, nên các báo cáo cộng theo loại (sao kê #36, PFM) phải kiểm không đếm đôi ví hệ thống; (d) tuân nguyên lý 4:
+  `reference` nối hai dòng bắt buộc.
+- **Hạn chế bằng chứng**: comment được đăng bằng tài khoản chung, tự nêu "operator trả lời trực tiếp trong phiên Claude Code" (như ghi chú đầu mục ADR).
+
+### ADR-09. #47 Referral: `loyalty-service`, thưởng từ `MARKETING_BUDGET`, điều kiện "QR không tính" dựa trên `channel`
+
+- **Trạng thái**: **Accepted, 2026-11-27.** Operator đồng ý "khuyến nghị đang ghi trong ticket/ADR": tiền thưởng từ `MARKETING_BUDGET`, giữ quy tắc QR không tính, vị trí logic theo khuyến nghị
+  của architect. Bằng chứng: https://github.com/h1epnh/fullstack-engineering-learning/issues/47#issuecomment-7221245067 .
+- **Quyết định (theo SA-2, phương án (c) + (ii))**: (1) logic thưởng đặt trong `loyalty-service` (đã có mẫu đọc lịch sử ledger #38 và credit thưởng vào ví #19), *attribution*
+  (`referredBy`) ghi nguyên tử lúc đăng ký trong `user-service`; (2) tiền thưởng đi ra từ `MARKETING_BUDGET` bằng bút toán kép của ADR-08; (3) điều kiện "chuyển ≥ 2.000đ, QR không tính"
+  [XM, nguồn ghi ở SA-2] dùng `channel`, quy tắc đúng là `channel != null && channel != QR`, tuyệt đối không coi `null` là hợp lệ.
+- **Phụ thuộc và thứ tự**: #47 làm SAU #75 (cần `channel` và `MARKETING_BUDGET`). Nếu #75 chưa xong thì #47 không được code theo lối "credit không đối ứng" (đó chính là lỗi TD-09).
+- **Hệ quả**: `REFERRAL_REWARD` là `TransactionType` mới nên phải khai báo thuộc tính hạn mức/step-up ngay trong enum (TD-10, nguyên lý 6); chống gian lận tự giới thiệu và vòng
+  giới thiệu cần ticket riêng nếu BA chưa có (tôi chưa đọc đủ ticket #47 để khẳng định đã có). Chỗ chưa nêu trong lời operator: điểm "đặt ở `loyalty-service` hay `referral-service` mới"
+  được hiểu là theo khuyến nghị (c); nếu operator muốn (a) thì cần nói lại.
+
+### ADR-10. payOS là nhà cung cấp nạp tiền thật (#68): tiền thật số nhỏ, credential chỉ trong K8s Secret, tích hợp truy vấn chủ động
+
+- **Trạng thái**: **Accepted (chỉ phần "chọn payOS" và hai ràng buộc), 2026-11-27.** Operator: dùng payOS, chấp nhận test bằng **tiền thật số nhỏ** (payOS không có sandbox, theo lời operator, tôi chưa tự xác minh),
+  credential chỉ qua K8s Secret không commit, số tiền test tối thiểu. Bằng chứng: https://github.com/h1epnh/fullstack-engineering-learning/issues/68#issuecomment-7221247133 .
+  Phần thiết kế bên dưới là **khuyến nghị TA chưa có sign-off riêng**; cấu trúc hai port (SA-4 mục 1) và chính sách BNPL của #68 vẫn chờ.
+- **Xác minh trực tiếp** (https://payos.vn/docs/api/ , đọc 2026-11-27 qua công cụ tóm tắt, nên field cần agent-dev đọc lại bản gốc trước khi code): base `https://api-merchant.payos.vn`;
+  xác thực bằng header `x-client-id` + `x-api-key`; tạo link `POST /v2/payment-requests` với `orderCode` (số nguyên), `amount` (số nguyên), `description`, `cancelUrl`, `returnUrl`, `signature`;
+  chữ ký HMAC-SHA256 bằng checksum key trên chuỗi các trường theo thứ tự chữ cái `amount=…&cancelUrl=…&description=…&orderCode=…&returnUrl=…`; tra cứu `GET /v2/payment-requests/{id}`
+  (id là orderCode hoặc paymentLinkId; trả `amount`, `amountPaid`, `amountRemaining`, `status`); huỷ `POST /v2/payment-requests/{id}/cancel`; đăng ký webhook `POST /confirm-webhook` (payOS gửi giao dịch mẫu
+  để kiểm URL); `description` tối đa 9 ký tự nếu tài khoản ngân hàng chưa liên kết payOS.
+  **Chưa tìm thấy (không đoán)**: danh sách đầy đủ giá trị `status` (chỉ thấy `PENDING`, `CANCELLED`), cách xác minh chữ ký webhook (tài liệu trỏ sang trang khác), phạm vi/độ dài `orderCode`, giới hạn tốc độ,
+  và việc webhook có bắt buộc hay không.
+- **Hệ quả kiến trúc quan trọng: payOS + "không public lab" (#43 đóng) mâu thuẫn ở đường webhook.** Đăng ký webhook cần URL payOS gọi tới được, mà lab không có URL công khai. Khuyến nghị:
+  **tra cứu chủ động là đường chính**: một reconciler gọi `GET /v2/payment-requests/{orderCode}` cho các `TopupRequest` đang chờ và chỉ ghi `TOPUP` khi *server-to-server* xác nhận đã thanh toán
+  đủ (`amountPaid == amount` đã lưu), không bao giờ tin `returnUrl` hay tham số trình duyệt. Webhook chỉ là tối ưu về sau nếu operator mở đường vào (cần ADR/quyết định riêng, và khi đó áp lại
+  điều kiện SA-4 "Điều kiện cho #43"). Cách này cũng chính là "đối soát khi mất webhook" (SA-4 mục 3), nay thành đường chính.
+- **Ranh giới tiền thật** (nguyên lý 8 áp dụng cho nhà cung cấp ngoài): (1) cờ tính năng **mặc định TẮT** như ADR-06, `PaymentProvider` mặc định là `mock-bank-gateway`; (2) trần số tiền một lần nạp trong cấu hình
+  (con số do operator đặt); (3) credential `x-client-id`, `x-api-key`, checksum key chỉ trong K8s Secret, **do operator tự tạo** khi tới lượt #68 (không qua chat, không commit; bằng chứng:
+  https://github.com/h1epnh/fullstack-engineering-learning/issues/68#issuecomment-7221300841 ), chart chỉ tham chiếu tên Secret, `optional: true` để không làm sập pod khi vắng (bài học TD-15), không ghi log; (4) ghi sổ bằng
+  `TOPUP` + `source=PAYOS` + `providerRef` (ADR-03, nguyên lý 6), hạn mức tháng và step-up vẫn áp; (5) `orderCode` là số nguyên nên cần ánh xạ ổn định từ `TopupRequest` (bảng/dãy số riêng, duy nhất),
+  định dạng chính xác [CXM, phải đọc tài liệu gốc]; (6) idempotency: một `orderCode` chỉ cộng ví một lần, kể cả reconciler chạy chồng (khoá `idempotencyKey` `topup:payos:<orderCode>`, cùng mẫu #66).
+- **Rủi ro cần operator biết** [SL, suy luận, không phải tư vấn pháp lý]: nhận tiền thật vào kênh thanh toán gắn hồ sơ cá nhân/doanh nghiệp đã xác minh với payOS là quan hệ *merchant*; lab chỉ nên dùng cho
+  tiền test của chính operator. Đừng để người ngoài nạp thật vào lab (cũng là lý do giữ lab không public).
+- **Phương án đã cân nhắc** (để nhìn lại, không phải để quyết lại): VNPAY sandbox (cần đăng ký, chưa rõ có đòi mã số thuế [CXM]), SePay Test mode (đẩy, thuộc `InboundCreditSource`), payOS (kéo, tiền thật). Operator đã chọn payOS.
+
+### ADR-11. Nguyên lý 8: dịch vụ AWS thật chỉ dưới ngân sách có cảnh báo, mỗi dịch vụ một ADR, mặc định tắt
+
+- **Trạng thái**: **Accepted (nguyên tắc), 2026-11-27.** Operator: cho phép dùng dịch vụ AWS với **ngân sách giới hạn**; mỗi dịch vụ ngoài SNS/SQS cần ADR riêng; phải có AWS Budget/alert trước khi tạo tài nguyên;
+  **ngân sách = 5 USD/tháng** (operator chốt sau đó, bằng chứng: https://github.com/h1epnh/fullstack-engineering-learning/issues/129#issuecomment-7221300339 ).
+  Bằng chứng nguyên tắc: https://github.com/h1epnh/fullstack-engineering-learning/issues/129#issuecomment-7221247701 (nối tiếp phương án B ở https://github.com/h1epnh/fullstack-engineering-learning/issues/129#issuecomment-6716944558 ).
+  Đã thêm thành nguyên lý 8 trong `CLAUDE.md` (mục kiến trúc).
+- **Vì sao cần nguyên lý (không chỉ ghi chú)**: lỗi ở ADR-06 là bài học thật: key AWS lộ trong repo công khai (TD-15), phụ thuộc cứng vào Secret làm hỏng sổ cái, và không có chặn chi phí nào. Dịch vụ AWS khác (Cognito,
+  Step Functions, DynamoDB, Lambda, CloudWatch, SSM, CloudFront; backlog #129) sẽ lặp lại đúng các rủi ro đó nếu thêm từng cái một theo cảm hứng.
+- **Nội dung nguyên lý**: (1) **Ngân sách trước tài nguyên**: không tạo bất cứ tài nguyên AWS nào cho tới khi có một AWS Budget **5 USD/tháng** (kèm cảnh báo email) đã được tạo. Thiếu Budget thì
+  mọi việc tạo tài nguyên **bị chặn**, không "tạm bỏ qua". Nên đặt cảnh báo nhiều ngưỡng (ví dụ 50%, 80% của 5 USD, và dự báo vượt; agent-dev chọn khi làm). (2) **Một dịch vụ một ADR**: ADR nêu giá trị học tập, ước tính chi phí hằng tháng có nguồn, giới hạn (quota/IAM), cách tắt, cách dọn. (3) **Mặc định TẮT**
+  bằng cờ như ADR-06 (`optional: true` cho Secret, cờ off trong values, thiếu credential không được làm hỏng đường tiền chính, nguyên lý 2). (4) **Credential không vào git**, IAM tối thiểu theo dịch vụ,
+  khoá xoay được; file kết quả tạo hạ tầng phải gitignore. (5) **Dọn dẹp**: mỗi dịch vụ có lệnh huỷ tài nguyên ghi sẵn trong ADR.
+- **Hạn chế cần biết** [SL: kiến thức chung về AWS, chưa fetch lại lượt này, cần agent-dev/operator đọc tài liệu AWS Budgets khi làm]: AWS Budgets chủ yếu là **cảnh báo, không phải trần cứng**, và số liệu chi phí cập nhật trễ
+  (hàng giờ đến hơn một ngày). Nên cảnh báo ở nhiều ngưỡng và ưu tiên dịch vụ có trần tự nhiên (quota miễn phí, không có tài nguyên tính tiền theo giờ).
+  Với trần chỉ 5 USD/tháng, một tài nguyên tính tiền theo giờ quên tắt có thể ăn hết ngân sách trước khi cảnh báo (trễ) kịp tới; vì vậy mục (2) và (5) (ước tính chi phí + lệnh dọn dẹp) là bắt buộc, không phải trang trí.
+
+### ADR-12. Mô hình định danh cho TD-14 (#138 pha 2): ai là "người gọi"?
+
+- **Trạng thái**: **Accepted, phương án A (JWT do user-service cấp, đăng nhập passkey WebAuthn), 2026-11-27.** Operator chọn qua AskUserQuestion; bằng chứng: https://github.com/h1epnh/fullstack-engineering-learning/issues/138#issuecomment-7221369742. Pha 2 của #138 hết bị chặn. (Lịch sử: Proposed khi phân tích.) Tôi chỉ phân tích và khuyến nghị; quyết định thuộc operator
+  (cần hỏi qua AskUserQuestion; phiên này không có công cụ đó). Yêu cầu của agent-ba: https://github.com/h1epnh/fullstack-engineering-learning/issues/138 .
+- **Bối cảnh (vì sao).** Lab không có khái niệm đăng nhập: đã đọc `user-service` (chỉ có `/users/register`, `/users/{id}`, `/by-phone/{phone}`, `verify-kyc`, WebAuthn credentials; không có mật khẩu/token/JWT, đã grep).
+  `userId` trên path được coi là "danh tính", ai biết UUID là gọi được (TD-12, TD-14, BOLA). Điều tra kiểm quyền theo đối tượng cần một câu trả lời trước: **"hệ thống biết người gọi là ai bằng cách nào?"**
+  Hai điều thay đổi so với lúc TD-14 được viết: (1) #43 đã đóng nên **Cloudflare Access không nằm trên đường đi** (và vốn chỉ phân biệt "operator hay không"); (2) #41 đã có WebAuthn passkey thật,
+  tức là lab *có* một cách chứng minh "đúng người" mà chưa dùng để đăng nhập.
+- **Câu hỏi con cần chốt trước**: (i) bằng chứng danh tính ban đầu là gì (passkey WebAuthn đã có, hay số điện thoại + OTP mô phỏng, hay chọn user trong UI như hiện nay)? (ii) lời gọi giữa service
+  (transfer -> wallet `/credit`) có phải mang danh tính người dùng không (nó là gọi *hệ thống*, không phải người)?
+
+| | **A. Token phiên do `user-service` cấp, service kiểm** | **B. Header danh tính do gateway/Access chèn** | **C. Gọi `user-service` kiểm phiên mỗi request (introspection)** | **D. Chấp nhận rủi ro, ghi văn bản** |
+|---|---|---|---|---|
+| Cách làm | `user-service` cấp JWT ngắn hạn ký bất đối xứng (`sub=userId`) sau khi chứng minh danh tính; mỗi service kiểm chữ ký bằng khoá công khai (ConfigMap) và so `sub` với `userId` trên path | Ingress/Access đặt `X-User-Id` sau khi tự xác thực; service tin header | Token mờ; service hỏi `user-service` "token này của ai" | Giữ nguyên, loopback + lab nội bộ |
+| Phù hợp lab hiện tại | **Có**: không cần hạ tầng ngoài, tái dùng WebAuthn #41 làm bằng chứng đăng nhập | **Không**: Access đã ra khỏi đường đi (#43 đóng); ingress-nginx lại đã retired (TD-20); và Access chỉ biết email operator, không biết ví A/B | Có, nhưng thêm phụ thuộc đồng bộ vào `user-service` trên mọi request | Có |
+| Độ đúng/an toàn | Tốt nếu kiểm hết hạn, chữ ký, `aud`; fail-closed khi token sai | Tốt chỉ khi *không ai gọi thẳng service bỏ qua gateway* (trong cluster ai cũng gọi được pod: header giả được) | Tốt, thu hồi tức thì; nhưng `user-service` sập = cả hệ thống đóng (ngược nguyên lý 2 cho phần "giá trị gia tăng", dù hợp phần tiền ra) | Không giải BOLA |
+| Độ phức tạp | Trung bình-cao: bộ lọc ở mọi service, FE giữ/đính token, CORS cho `Authorization`, vòng đời khoá | Thấp ở service, cao ở hạ tầng | Trung bình, thêm độ trễ | Không |
+| Blast radius (TA) | Mọi service nhận `userId`; 6 FE (lưu và gửi token, URL bake không đổi); header CORS `Authorization`; luồng service-to-service (xem dưới); rpId WebAuthn nếu đăng nhập bằng passkey | Ingress, Access, mọi service tin header | Mọi service + `user-service` | Không |
+| Giá trị học tập | **Cao**: JWT/JWKS, vòng đời phiên, authN vs authZ, passkey làm đăng nhập | Trung bình (mẫu "edge auth") | Trung bình | Thấp |
+
+- **Điểm cần xử lý chung (mọi phương án trừ D): hai loại người gọi.** `wallet-service` `/credit` `/debit` là endpoint *nội bộ* dành cho service khác (WalletController javadoc), nhưng đang chung Ingress với API người dùng.
+  Kiểm quyền theo `sub == userId` sẽ làm gãy các lời gọi service-to-service. Cần tách: (a) route công khai chỉ gồm đường người dùng (và Ingress không route các đường nội bộ, như SA-4 đã khuyên cho `/ipn/*`),
+  (b) đường nội bộ do mạng cluster (NetworkPolicy) hoặc một token dịch vụ riêng bảo vệ. Nếu không tách, kiểm quyền ở `/balance` chẳng ích gì khi `/credit` mở.
+- **Khuyến nghị của agent-architect (không phải quyết định): phương án A, làm theo bước nhỏ.** Bước 1 (đúng phạm vi pha 2 của #138): JWT ngắn hạn do `user-service` cấp, chỉ bắt buộc ở nhóm nhạy cảm
+  (`linked-bank-accounts`, số dư, lịch sử); các đường khác giữ nguyên cho tới khi bảng rà (pha 1) xong. Bằng chứng đăng nhập: dùng passkey WebAuthn của #41 (đã có đăng ký), vì lab không có mật khẩu và không nên tự
+  chế mật khẩu/OTP chỉ để làm đăng nhập. Ký bất đối xứng để service chỉ giữ khoá công khai (service bị lộ không lộ khả năng phát token). Lý do không chọn B: không còn gateway tin cậy để chèn header và header
+  trong cluster giả mạo được; lý do không chọn C: thêm điểm chết đơn không cần thiết cho lab. D là lựa chọn hợp lệ **nếu** operator coi lab vĩnh viễn local (tunnel chỉ loopback) và muốn dành công sức chỗ khác;
+  khi đó TD-14 nên đổi mức rủi ro thành "chấp nhận có văn bản" chứ không để "chờ".
+- **Câu hỏi operator cần trả lời** (để agent-architect/ba chốt): (1) A, B, C hay D? (2) nếu A: đăng nhập bằng passkey WebAuthn có chấp nhận được không (phụ thuộc HTTPS và rpId, đã có ở #41)? (3) Có đưa việc tách route
+  nội bộ/công khai vào cùng pha 2 hay làm ticket riêng?
+- **Kiểm chứng đề xuất cho pha 2** (khớp acceptance của #138): không token hoặc token sai vào `GET /linked-bank-accounts/by-user/{userId}` trả 401/403 (401 khi thiếu/hỏng, 403 khi sai chủ; riêng endpoint tra theo key
+  của ADR-07 đã chọn 404 vì lý do oracle, hai chính sách không mâu thuẫn: 404 dành cho "tra theo định danh đoán được", 401/403 dành cho "không có quyền vào tài nguyên đã biết tên").
+
+## Nền tảng chạy: Kiri k8s (agent-architect, TA — 2026-11-27)
+
+> Nguồn: tôi đã đọc trực tiếp bằng `kubectl --context kiri` (read-only) và đọc `scripts/kiri-tunnel/*`.
+> Chuyện "Kiri v0.2.x", "Domains dùng 8080/8443", "k8s đôi khi thoát" là **lời operator giao việc**, chưa
+> tự xác minh trong lượt này (`kiri version` không trả về số phiên bản dùng được).
+
+**Runtime (đã xác minh)**: node `kiri`, k3s `v1.37.1+k3s1`, containerd `2.3.4-k3s1`, arm64, 4 CPU,
+`memory: 8211016Ki` (~7.8 GiB). Lưu ý `kubectl` client là 1.34, lệch 3 minor so với server (ngoài dung sai
++-1 của Kubernetes); chưa thấy lỗi nhưng nên nâng client. CLAUDE.md còn ghi "2 CPU": đã lệch, cần agent-dev cập nhật.
+
+**Luồng image (đã xác minh qua CLAUDE.md)**: `docker --context kiri build` -> `docker save | ctr -n k8s.io
+images import -` -> xoá pod (tag `:local` không đổi). Đây là "đẩy tay vào containerd của node": không có
+registry nên **không có gì bảo đảm image trong node khớp HEAD**.
+
+**Bài học độ tươi của image (TA)**: lần dựng lại từ HEAD để chuyển sang Kiri làm lộ ra **3 sự cố
+`@Autowired`** mà image cũ trên minikube che đi. Bằng chứng đọc được: agent-dev báo ở
+https://github.com/h1epnh/fullstack-engineering-learning/issues/132 rằng `BillPaymentService` và
+`PaymentRequestService` ở HEAD có 2 constructor không annotation, pod CrashLoop với "No default constructor
+found"; Spring chỉ tự chọn được constructor khi có đúng một, còn nhiều thì cần một cái `@Autowired`. Sự
+cố thứ ba do operator nêu, tôi chưa xác định được class. Cơ chế: minikube giữ image build từ nhiều tuần
+trước, code đã đổi mà chưa ai build lại, nên "đang chạy được" chỉ chứng minh **image cũ** chạy được, không
+chứng minh **HEAD** chạy được. Quy tắc đề xuất: (1) mỗi lần đổi service phải so `imageID` pod với digest vừa
+build (QA #133 đã làm: `sha256:bb97ae63eecc`); (2) định kỳ "dựng lại sạch từ HEAD toàn bộ" như một bài kiểm
+tra khả năng tái tạo, cùng tinh thần TD-02/TD-13; (3) dài hạn, một registry cục bộ hoặc build trong CI cho
+mỗi commit để digest truy được về commit.
+
+**ingress-nginx đã retired (TD-20) — phân tích phương án, KHÔNG quyết định**:
+
+| | A. Giữ nguyên | B. Gateway API (vd. Envoy Gateway / Traefik làm implementation) | C. Traefik (Ingress + CRD, có sẵn trong k3s) |
+|---|---|---|---|
+| Vá bảo mật | Không còn | Có (dự án sống) | Có |
+| Công sức chuyển | 0 | Cao: viết lại Ingress thành `Gateway`/`HTTPRoute`, cài CRD, TLS theo `Gateway` listener | Trung bình: Ingress chuẩn chạy được, annotation nginx (HTTPS redirect, CORS...) phải dịch sang middleware |
+| Blast radius (TA) | 0 | Host Ingress, TLS cert, CORS Origin, `values.yaml` ingress, tunnel LaunchDaemon (đang trỏ `svc/ingress-nginx-controller`), policy Cloudflare/webhook #43 | Như B, nhẹ hơn; tunnel vẫn phải đổi tên service |
+| Giá trị học tập | Không | Cao: đây là chuẩn upstream mới ("Ingress 2.0") | Trung bình |
+| Rủi ro | Lỗ hổng chưa vá khi #43 public | Học đường cong, CRD còn thay đổi | Gắn nhà cung cấp theo annotation |
+
+Khuyến nghị (của agent-architect, không phải quyết định): **B, Gateway API, chọn implementation khi làm**,
+vì đây là hướng upstream khuyến nghị ([Google Open Source Blog](https://opensource.googleblog.com/2026/02/the-end-of-an-era-transitioning-away-from-ingress-nginx.html)
+gọi là "Ingress 2.0") và giá trị học tập cao nhất; **nhưng sau** #43 vì blast radius đúng loại đã làm #41 phải
+sửa 4 lần. Trong lúc chờ, lab chỉ nghe loopback nên mức rủi ro thấp (xem dưới). Nếu muốn giảm rủi ro
+sớm với ít công, C là bước đệm. Cần operator chọn và agent-ba lập ticket có checklist blast radius đầy đủ.
+
+**Tunnel LaunchDaemon `dev.ewallet-lab.tunnel` (đã xác minh qua file plist)**: chạy `kubectl port-forward
+--address 127.0.0.1 svc/ingress-nginx-controller 443:443 80:80`, `RunAtLoad` + `KeepAlive`, `ThrottleInterval 5`.
+Chạy bằng root vì macOS chỉ cho root bind cổng <1024; bù lại **chỉ bind `127.0.0.1`**. Vì sao loopback quan
+trọng: TD-14/TD-12 cho biết API không xác thực (userId trên path, danh sách tài khoản ngân hàng liên kết đọc
+được theo userId). Nếu bind `0.0.0.0`, ai cùng LAN/Wi-Fi gọi được API ví. Giữ loopback là lớp kiểm soát
+duy nhất giữa API đó và mạng; **đừng bao giờ đổi `--address` sang `0.0.0.0` nếu chưa giải TD-14**. Tiến trình
+chạy root là điểm cần để mắt: nó chỉ chạy `kubectl` với kubeconfig của operator (đọc từ home), file plist
+thuộc root:wheel 644.
+
+**Rủi ro nền tảng**:
+1. **Kiri v0.2.x còn non** (lời operator): coi k8s trên Kiri là môi trường có thể mất; dữ liệu cài mới, không
+   migrate từ minikube, nên cần sao lưu logic (init SQL tái tạo được, TD-13) chứ đừng coi cluster là bền.
+2. **Tính năng Domains dùng 8080/8443** (lời operator): trùng/va với cổng ta port-forward (18080/18443 và
+   80/443 của daemon)? Cần kiểm trước khi bật Domains; ghi vào blast radius của mọi thay đổi host/cổng.
+3. **k8s đôi khi tự thoát, cần `kiri k8s start`** (lời operator): KeepAlive của tunnel chỉ khởi động lại
+   `kubectl`, không khởi động lại Kiri; khi cluster chết, daemon lặp lại vòng thất bại mỗi 5 giây và ghi
+   `/var/log/ewallet-lab-tunnel.log`. Đề xuất: runbook 3 dòng (kiểm `kubectl get nodes`, `kiri k8s start`, xem
+   log tunnel) và nhắc rằng Postgres/Kafka chạy trong cluster nên cluster chết = mất dịch vụ, pod phải tự lên
+   lại và Outbox/idempotency (ADR-05/07) là thứ bảo vệ tính đúng sau khởi động lại.
+4. Ngân sách RAM: node ~7.8 GiB tương đương minikube cũ; bảng ngân sách #53 vẫn là luật.
+
+### Góc học tập (ADR-07 và nền tảng Kiri)
+
+- **Khái niệm: idempotency key là "bằng chứng đã làm" chứ không phải "kế hoạch phải làm".** Ở ví dụ #133, row
+  `<key>:credit` trong sổ cái chứng minh credit đã xảy ra, nên không bao giờ refund oan. Nhưng nó không nói
+  "giao dịch này đang dở, ai sẽ hoàn tất?". Hai thứ đó là hai câu hỏi khác nhau; saga bền (state machine) trả
+  lời câu thứ hai.
+- **Khái niệm: check-then-act (TD-18) và loại trừ lẫn nhau.** Hai key khác nhau (`:credit`, `:compensate`)
+  không tự loại trừ; muốn đảm bảo "chỉ một trong hai", phải có một nơi duy nhất quyết định trong một
+  transaction, hoặc một trạng thái claim bằng optimistic lock.
+- **Doanh nghiệp thật**: Stripe công bố cơ chế `Idempotency-Key` cho API thanh toán (khoá lưu cùng kết quả của
+  request đầu tiên, request lặp trả lại cùng kết quả) [SL: nhớ từ kiến thức chung, chưa fetch lại lượt này].
+  Các ngân hàng lõi và ví thường đi tiếp bước nữa: có bảng trạng thái giao dịch + job đối soát/tra soát để vớt
+  giao dịch "đang xử lý" [SL: mô hình chung của ngành, chưa có nguồn công khai riêng của ví Việt Nam]. Về hạ
+  tầng: cộng đồng Kubernetes tự ngừng ingress-nginx vì thiếu người duy trì (nguồn ở TD-20), bài học là phần mềm
+  hạ tầng cũng có vòng đời.
+- **Câu hỏi tự suy nghĩ**: (1) Phỏng vấn SA: "Client gọi chuyển tiền, nhận 502, đóng app. Tiền người gửi ở đâu,
+  ai sẽ xử lý, và bao lâu?" Bạn trả lời thế nào với thiết kế hiện tại, và thiết kế C đổi câu trả lời ra sao?
+  (2) Phỏng vấn TA: "Pod chạy bình thường nhưng dựng lại từ HEAD thì crash." Bạn thêm bước kiểm tra nào vào quy
+  trình để lỗi này lộ ra ở commit, không phải ở lần chuyển nền tảng?

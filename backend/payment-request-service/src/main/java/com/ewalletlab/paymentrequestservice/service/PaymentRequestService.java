@@ -7,6 +7,7 @@ import com.ewalletlab.paymentrequestservice.repository.PaymentRequestRepository;
 import com.ewalletlab.paymentrequestservice.web.dto.CreateLinkRequestDto;
 import com.ewalletlab.paymentrequestservice.web.dto.CreateReminderRequestDto;
 import com.ewalletlab.paymentrequestservice.web.dto.CreateSplitRequestDto;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -57,6 +58,7 @@ public class PaymentRequestService {
         this(repository, userServiceClient, transferServiceClient, mutationExecutor, null, linkTtlHours, 60);
     }
 
+    @Autowired // 2 constructors: without this Spring has no default ctor to fall back to and the pod crash-loops
     public PaymentRequestService(
             PaymentRequestRepository repository,
             UserServiceClient userServiceClient,

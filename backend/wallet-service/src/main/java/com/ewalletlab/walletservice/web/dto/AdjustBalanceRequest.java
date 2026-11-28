@@ -46,8 +46,42 @@ public record AdjustBalanceRequest(
      * a double-credit/double-debit. See {@code Transaction.idempotencyKey}'s javadoc and backend
      * DESIGN.md's "Outbox pattern" section.
      */
-    String idempotencyKey
+    String idempotencyKey,
+    /**
+     * Issue #137 / ADR-07 (option B) - explicit saga exclusion fields, used ONLY by transfer-service
+     * for a P2P transfer's {@code <root>:credit} (role CREDIT) and {@code <root>:compensate} (role
+     * COMPENSATE) credits. When present, wallet-service requires
+     * {@code idempotencyKey == sagaRootKey + ":credit"|":compensate"} (else 400) and guarantees, under a
+     * per-root advisory lock in one transaction, that never both rows exist. Absent = old behaviour
+     * (every non-transfer key). Deliberately explicit rather than parsing key suffixes.
+     */
+    String sagaRootKey,
+    SagaRole sagaRole
 ) {
+    public enum SagaRole {
+        CREDIT(":credit"), COMPENSATE(":compensate");
+
+        private final String suffix;
+
+        SagaRole(String suffix) {
+            this.suffix = suffix;
+        }
+
+        public String suffix() {
+            return suffix;
+        }
+
+        public SagaRole sibling() {
+            return this == CREDIT ? COMPENSATE : CREDIT;
+        }
+    }
+
+    /** Pre-#137 shape (no saga fields) - keeps every existing caller/test source-compatible. */
+    public AdjustBalanceRequest(BigDecimal amount, TransactionType type, String reference, String note,
+                                Boolean stepUpConfirmed, String idempotencyKey) {
+        this(amount, type, reference, note, stepUpConfirmed, idempotencyKey, null, null);
+    }
+
     public boolean isStepUpConfirmed() {
         return Boolean.TRUE.equals(stepUpConfirmed);
     }

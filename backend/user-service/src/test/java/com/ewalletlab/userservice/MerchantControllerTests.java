@@ -84,4 +84,31 @@ class MerchantControllerTests {
         ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> merchantController.register(req));
         assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
     }
+
+    @Test
+    @DisplayName("#61: merchantName/businessCategory vượt giới hạn cột (255) vi phạm validation -> 400, không phải 500")
+    void testOverlongFieldsFailBeanValidation() {
+        jakarta.validation.Validator validator = jakarta.validation.Validation.buildDefaultValidatorFactory().getValidator();
+        UUID userId = UUID.randomUUID();
+        assertTrue(validator.validate(new RegisterMerchantRequest(userId, "a".repeat(5000), "Tạp hoá")).stream()
+            .anyMatch(v -> v.getPropertyPath().toString().equals("merchantName")));
+        assertTrue(validator.validate(new RegisterMerchantRequest(userId, "Shop", "b".repeat(256))).stream()
+            .anyMatch(v -> v.getPropertyPath().toString().equals("businessCategory")));
+        assertTrue(validator.validate(new RegisterMerchantRequest(userId, "a".repeat(Merchant.NAME_MAX_LENGTH), "Tạp hoá")).isEmpty());
+    }
+
+    @Test
+    @DisplayName("#61: tên 255 ký tự có dấu mã hoá URL vượt cột QR (1024) -> 400 trước khi ghi DB")
+    void testNameWhoseQrPayloadOverflowsColumnReturns400() {
+        UUID userId = UUID.randomUUID();
+        User user = new User("0908888999", "Shop");
+        ReflectionTestUtils.setField(user, "id", userId);
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(merchantRepository.existsByUserId(userId)).thenReturn(false);
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+            () -> merchantController.register(new RegisterMerchantRequest(userId, "ệ".repeat(255), "Tạp hoá")));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        verify(merchantRepository, never()).save(any());
+    }
 }

@@ -11,4 +11,5 @@ import java.util.UUID;
 public interface GiftCardTransferRepository extends JpaRepository<GiftCardTransfer, UUID> {
     List<GiftCardTransfer> findByRecipientUserIdOrderByCreatedAtDesc(UUID recipientUserId);
     List<GiftCardTransfer> findBySenderIdOrderByCreatedAtDesc(UUID senderId);
+    java.util.Optional<GiftCardTransfer> findBySenderIdAndIdempotencyKey(UUID senderId, String idempotencyKey);
 }

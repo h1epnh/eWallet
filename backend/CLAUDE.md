@@ -55,10 +55,38 @@ Spring Boot 3.4.1 / Java 21 / Gradle 8.11.1. Dùng `RestClient` cho gọi servic
   (`grep -rn "enum" .../domain/`), dùng lại giá trị đã có hoặc thêm giá trị mới vào đúng enum đó
   (kèm theo bước ALTER constraint ở trên), không đoán tên.
 
-## Deploy & verify (không được bỏ bước nào)
+## Deploy & verify — runtime hiện tại: Kiri k8s (từ 2026-11-24)
+
+Cluster lab chạy trên **Kiri built-in Kubernetes (k3s)**, kube context `kiri`, docker context `kiri`
+(socket `~/.kiri/run/docker.sock`). Cài mới, KHÔNG migrate dữ liệu từ minikube. **minikube chỉ còn là
+bản backup đã dừng — không start/xoá/sửa nó, không mở Docker Desktop.** Mọi lệnh dùng
+`kubectl --context kiri` / `helm --kube-context kiri` để không chạm nhầm cluster khác.
+
+k3s có containerd RIÊNG: image build bằng `docker --context kiri build` KHÔNG tự thấy trong k3s, phải import:
 
 ```
-eval $(minikube docker-env)
+# Java: build jar trước (Dockerfile COPY build/libs/*.jar; xoá *-plain.jar nếu có, nếu không COPY lỗi 2 nguồn)
+JAVA_HOME=/Library/Java/JavaVirtualMachines/zulu-21.jdk/Contents/Home ./gradlew build   # trong thư mục service
+rm -f build/libs/*-plain.jar
+docker --context kiri build -t ewallet-lab/<name>:local <name>          # frontend: xem Dockerfile, context = root frontend, -f <pkg>/Dockerfile + build-arg https
+docker --context kiri save ewallet-lab/<name>:local | docker --context kiri exec -i kiri-k8s ctr -n k8s.io images import -
+docker --context kiri exec kiri-k8s crictl images | grep <name>          # phải thấy docker.io/ewallet-lab/<name>:local
+kubectl --context kiri -n ewallet-lab delete pod -l app=<name>           # tag :local không đổi nên phải xoá pod
+kubectl --context kiri -n ewallet-lab rollout status deployment/<name> --timeout=120s
+```
+
+(zsh: viết `${name}:local`, không phải `$name:local`.) Ingress: ingress-nginx (Helm chart 4.13.9, namespace
+`ingress-nginx`, ClusterIP, không có LoadBalancer) — truy cập qua
+`kubectl --context kiri -n ingress-nginx port-forward svc/ingress-nginx-controller 18080:80 18443:443`, rồi
+`curl -H 'Host: api.ewallet-lab.local' http://127.0.0.1:18080/...` hoặc `https://shell.ewallet-lab.local:18443`.
+Host chỉ có 2 CPU / 7.8 GiB RAM và ổ đĩa host gần đầy: kiểm `df -h ~` trước khi build; prune cache bằng
+`docker --context kiri builder prune -f` (KHÔNG prune Docker Desktop). Hướng dẫn dựng lại từ đầu (secret,
+TLS, thứ tự bật service): README mục "Chạy trên Kiri k8s".
+
+Ngoài ra vẫn đúng các điểm bên dưới (chỉ thay `eval $(minikube docker-env)` bằng flow trên):
+
+```
+# (LỊCH SỬ — minikube cũ) eval $(minikube docker-env)
 
 # Java/Gradle services (user/wallet/topup/transfer-service): mỗi service là 1 Gradle project độc
 # lập — build context PHẢI là chính thư mục service đó, không phải root ewallet-lab (khác hẳn
@@ -84,8 +112,7 @@ ngẫu nhiên) bằng cách lặp lại request nhiều lần.
 Verify qua **Ingress host thật** (`api.ewallet-lab.local`), không phải `localhost:<port>` trực
 tiếp — hit thẳng port sẽ né qua CORS/Ingress config đang test, cho kết quả sai lệch.
 
-`minikube tunnel` cần `sudo` — không tự chạy được, phải nhờ user chạy trong terminal riêng nếu
-tunnel chưa sống.
+(Trên minikube cũ cần `minikube tunnel` + sudo; trên Kiri dùng port-forward 18080/18443 như trên, không cần sudo.)
 
 ## Nguồn spec — nguyên tắc bất di bất dịch
 
@@ -127,6 +154,12 @@ Mọi thay đổi kỹ thuật của `agent-dev` phải tuân thủ 5 nguyên l�
    - Outbox/hàng đợi chỉ dành cho bước mà trì hoãn không tạo ra giá trị tiêu được: credit đến chậm, hoàn tiền, bù trừ, thông báo.
    - Câu hỏi kiểm tra cho mọi luồng mới: (1) bước nào tạo giá trị tiêu được? (2) bước nào lấy tiền từ nguồn? (3) có ai tiêu được (1) trước khi (2) được xác nhận không? Nếu có, (2) phải đồng bộ và xong trước.
    - Nguồn: ADR-05 trong DESIGN.md (bug #60: outbox claim-first cho góp quỹ làm quỹ tăng trước khi ví bị trừ, người tạo quỹ rút được tiền chưa tồn tại). Operator chọn phương án (B) ngày 2026-10-24, qua AskUserQuestion trong phiên Claude Code (do orchestrator hỏi).
+
+8. **Dịch vụ cloud thật (AWS) chỉ dưới ngân sách có cảnh báo, mặc định tắt**:
+   - **Ngân sách trước tài nguyên**: không tạo tài nguyên AWS nào trước khi có AWS Budget **5 USD/tháng** kèm cảnh báo. Budget chủ yếu là cảnh báo chứ không phải trần cứng, nên tài nguyên tính tiền theo giờ phải có lệnh dọn dẹp sẵn.
+   - **Một dịch vụ một ADR** (ngoài SNS/SQS đã có ADR-06): nêu chi phí ước tính có nguồn, IAM tối thiểu, cách tắt, cách dọn.
+   - **Mặc định TẮT** bằng cờ tính năng; `secretRef` luôn `optional: true`; thiếu credential không được làm hỏng đường tiền chính (như ADR-06/TD-15). Credential không vào git.
+   - Nguồn: ADR-11 trong DESIGN.md. Operator duyệt ngày 2026-11-27 (cho phép AWS với ngân sách giới hạn: https://github.com/h1epnh/fullstack-engineering-learning/issues/129#issuecomment-7221247701 ; ngân sách 5 USD: https://github.com/h1epnh/fullstack-engineering-learning/issues/129#issuecomment-7221300339 ). Việc nâng thành nguyên lý 8 được operator xác nhận giữ ngày 2026-11-27 qua AskUserQuestion: https://github.com/h1epnh/fullstack-engineering-learning/issues/138#issuecomment-7221369742.
 
 ## Mọi Deployment mới phải khai báo resources (issue #53)
 
