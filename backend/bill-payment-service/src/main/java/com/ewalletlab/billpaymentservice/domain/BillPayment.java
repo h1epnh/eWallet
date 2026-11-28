@@ -48,6 +48,11 @@ public class BillPayment {
     @Column(name = "final_amount", precision = 19, scale = 2)
     private BigDecimal finalAmount;
 
+    /** Issue #42 - flat service fee charged ON TOP of the bill (TUITION only, 5.000đ), stored apart from
+     * amount/finalAmount for auditability. Nullable column: rows written before #42 have no value (= 0). */
+    @Column(name = "platform_fee", precision = 19, scale = 2)
+    private BigDecimal platformFee = BigDecimal.ZERO;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "payment_source", nullable = false)
     private PaymentSource paymentSource = PaymentSource.MAIN_WALLET;
@@ -127,6 +132,14 @@ public class BillPayment {
 
     public BigDecimal getFinalAmount() {
         return finalAmount;
+    }
+
+    public BigDecimal getPlatformFee() {
+        return platformFee != null ? platformFee : BigDecimal.ZERO;
+    }
+
+    public void setPlatformFee(BigDecimal platformFee) {
+        this.platformFee = platformFee;
     }
 
     public PaymentSource getPaymentSource() {

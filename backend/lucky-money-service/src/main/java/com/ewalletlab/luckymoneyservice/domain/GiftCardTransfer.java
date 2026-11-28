@@ -102,6 +102,12 @@ public class GiftCardTransfer {
         return idempotencyKey;
     }
 
+    /** Issue #142 - turns this row into a tombstone (see {@link GiftCardStatus#REFUNDED}). */
+    public void markRefunded() {
+        this.status = GiftCardStatus.REFUNDED;
+        this.updatedAt = Instant.now();
+    }
+
     public void markOpened() {
         this.status = GiftCardStatus.OPENED;
         this.openedAt = Instant.now();

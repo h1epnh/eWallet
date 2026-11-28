@@ -7,6 +7,7 @@ import com.ewalletlab.luckymoneyservice.web.dto.GiftCardTemplateDto;
 import com.ewalletlab.luckymoneyservice.web.dto.SendGiftCardRequestDto;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -113,6 +114,7 @@ public class GiftCardService {
             // Issue #135: replay of an already-saved send returns the SAME card - no wallet call, no new outbox.
             GiftCardTransfer existing = repository.findBySenderIdAndIdempotencyKey(request.senderId(), clientKey).orElse(null);
             if (existing != null) {
+                requireNotRefunded(existing);
                 return requireSamePayload(existing, request, recipient);
             }
         }
@@ -134,9 +136,20 @@ public class GiftCardService {
                 "TRANSFER_OUT",
                 recipient.id().toString(),
                 "Gửi thiệp mừng " + request.templateCode() + " cho " + recipient.name(),
-                debitKey
+                debitKey,
+                Boolean.TRUE.equals(request.stepUpConfirmed())
             );
-        } catch (HttpClientErrorException.Conflict e) {
+        } catch (HttpClientErrorException e) {
+            if (e.getStatusCode().value() == 428) {
+                // Issue #141: wallet refused BEFORE executing (daily total over the QĐ 2345 step-up threshold and
+                // stepUpConfirmed missing): nothing debited, so no card, no outbox row, no refund. Pass wallet's text on.
+                String body = e.getResponseBodyAsString();
+                throw new ResponseStatusException(HttpStatus.PRECONDITION_REQUIRED, body != null && !body.isBlank() ? body
+                    : "Tổng giao dịch trong ngày vượt ngưỡng, cần xác thực bổ sung theo QĐ 2345/QĐ-NHNN");
+            }
+            if (e.getStatusCode().value() != 409) {
+                throw e;
+            }
             // wallet 409 = insufficient balance OR monthly limit OR eKYC: pass wallet's message through unless it is the raw English default.
             String conflict = e.getResponseBodyAsString();
             throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -151,6 +164,50 @@ public class GiftCardService {
         }
 
         // 2. Save the card + the recipient-credit OUTBOX row in ONE transaction (issue #56, TD-04).
+        GiftCardTransfer card = newCard(request, recipient, clientKey);
+        try {
+            return mutationExecutor.saveGiftCardWithOutbox(card,
+                "Nhận thiệp mừng " + request.templateCode() + " từ " + request.senderName());
+        } catch (RuntimeException e) {
+            if (keyed) {
+                // Lost the unique-(sender,key) race to a parallel identical request: the winner owns the single
+                // debit and the single card. Return the winner's card and NEVER refund (would refund the winner's money).
+                GiftCardTransfer winner = repository.findBySenderIdAndIdempotencyKey(request.senderId(), clientKey).orElse(null);
+                if (winner != null) {
+                    requireNotRefunded(winner);
+                    log.info("gift card send key={} sender={} lost the race, returning the winner's card {}",
+                        clientKey, request.senderId(), winner.getId());
+                    return requireSamePayload(winner, request, recipient);
+                }
+            }
+            if (keyed) {
+                // Issue #142: take the slot with a REFUNDED tombstone BEFORE refunding. The unique constraint makes
+                // "card exists" vs "refund" mutually exclusive: if a parallel identical request already saved its
+                // card, the single debit funds it and the sender must NOT be refunded.
+                try {
+                    mutationExecutor.saveRefundedTombstone(newCard(request, recipient, clientKey));
+                } catch (DataIntegrityViolationException dup) {
+                    GiftCardTransfer owner = repository.findBySenderIdAndIdempotencyKey(request.senderId(), clientKey)
+                        .orElse(null);
+                    if (owner != null) {
+                        requireNotRefunded(owner);
+                        log.info("gift card send key={} sender={} slot already owned by card {}, no refund",
+                            clientKey, request.senderId(), owner.getId());
+                        return requireSamePayload(owner, request, recipient);
+                    }
+                } catch (RuntimeException tombstoneEx) {
+                    log.warn("gift card send key={} sender={} tombstone not written ({}), falling back to refund-key guard",
+                        clientKey, request.senderId(), tombstoneEx.toString());
+                }
+            }
+            refundSenderAfterFailedSave(request, debitKey, e);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                "Không thể ghi nhận thiệp mừng, giao dịch đã được hoàn lại");
+        }
+    }
+
+    private static GiftCardTransfer newCard(SendGiftCardRequestDto request, UserServiceClient.UserResponse recipient,
+                                            String clientKey) {
         GiftCardTransfer card = new GiftCardTransfer(
             request.senderId(),
             request.senderName(),
@@ -162,23 +219,14 @@ public class GiftCardService {
             request.customMessage() != null ? request.customMessage().trim() : null
         );
         card.setIdempotencyKey(clientKey);
-        try {
-            return mutationExecutor.saveGiftCardWithOutbox(card,
-                "Nhận thiệp mừng " + request.templateCode() + " từ " + request.senderName());
-        } catch (RuntimeException e) {
-            if (keyed) {
-                // Lost the unique-(sender,key) race to a parallel identical request: the winner owns the single
-                // debit and the single card. Return the winner's card and NEVER refund (would refund the winner's money).
-                GiftCardTransfer winner = repository.findBySenderIdAndIdempotencyKey(request.senderId(), clientKey).orElse(null);
-                if (winner != null) {
-                    log.info("gift card send key={} sender={} lost the race, returning the winner's card {}",
-                        clientKey, request.senderId(), winner.getId());
-                    return requireSamePayload(winner, request, recipient);
-                }
-            }
-            refundSenderAfterFailedSave(request, debitKey, e);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                "Không thể ghi nhận thiệp mừng, giao dịch đã được hoàn lại");
+        return card;
+    }
+
+    /** Issue #142: a REFUNDED tombstone owns the slot - the money was already returned, never reuse the key. */
+    private static void requireNotRefunded(GiftCardTransfer card) {
+        if (card.getStatus() == GiftCardStatus.REFUNDED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "idempotencyKey này đã được dùng cho một lần gửi thất bại và đã hoàn tiền, vui lòng dùng khóa mới");
         }
     }
 
@@ -217,15 +265,18 @@ public class GiftCardService {
     }
 
     public List<GiftCardTransfer> getReceived(UUID recipientUserId) {
-        return repository.findByRecipientUserIdOrderByCreatedAtDesc(recipientUserId);
+        return repository.findByRecipientUserIdOrderByCreatedAtDesc(recipientUserId).stream()
+            .filter(c -> c.getStatus() != GiftCardStatus.REFUNDED).toList();
     }
 
     public List<GiftCardTransfer> getSent(UUID senderId) {
-        return repository.findBySenderIdOrderByCreatedAtDesc(senderId);
+        return repository.findBySenderIdOrderByCreatedAtDesc(senderId).stream()
+            .filter(c -> c.getStatus() != GiftCardStatus.REFUNDED).toList();
     }
 
     public GiftCardTransfer get(UUID id) {
-        return repository.findById(id)
+        // Issue #142: a REFUNDED tombstone is invisible to open/reply/get (404), same as the old deleted row.
+        return repository.findById(id).filter(c -> c.getStatus() != GiftCardStatus.REFUNDED)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy thiệp mừng"));
     }
 

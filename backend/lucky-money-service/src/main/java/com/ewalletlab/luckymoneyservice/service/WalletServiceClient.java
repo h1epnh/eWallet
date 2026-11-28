@@ -29,27 +29,34 @@ public class WalletServiceClient {
     }
 
     private record AdjustBalanceRequest(BigDecimal amount, String type, String reference, String note,
-                                         String idempotencyKey) {
+                                         String idempotencyKey, Boolean stepUpConfirmed) {
     }
 
     public WalletResult debit(UUID userId, BigDecimal amount, String type, String reference, String note) {
-        return adjust(userId, "debit", amount, type, reference, note, null);
+        return adjust(userId, "debit", amount, type, reference, note, null, null);
     }
 
     /** Issue #56 — {@code idempotencyKey} (null = old behaviour): a repeated call with the same key is a
      * no-op on wallet-service (Transaction.idempotencyKey UNIQUE), so relay retries never double-apply. */
     public WalletResult debit(UUID userId, BigDecimal amount, String type, String reference, String note,
                                String idempotencyKey) {
-        return adjust(userId, "debit", amount, type, reference, note, idempotencyKey);
+        return adjust(userId, "debit", amount, type, reference, note, idempotencyKey, null);
+    }
+
+    /** Issue #141 - same as the keyed debit but forwards {@code stepUpConfirmed} (wallet-service reads it in
+     * AdjustBalanceRequest#isStepUpConfirmed; wallet answers 428 above the QĐ 2345 daily total without it). */
+    public WalletResult debit(UUID userId, BigDecimal amount, String type, String reference, String note,
+                               String idempotencyKey, boolean stepUpConfirmed) {
+        return adjust(userId, "debit", amount, type, reference, note, idempotencyKey, stepUpConfirmed);
     }
 
     public WalletResult credit(UUID userId, BigDecimal amount, String type, String reference, String note) {
-        return adjust(userId, "credit", amount, type, reference, note, null);
+        return adjust(userId, "credit", amount, type, reference, note, null, null);
     }
 
     public WalletResult credit(UUID userId, BigDecimal amount, String type, String reference, String note,
                                 String idempotencyKey) {
-        return adjust(userId, "credit", amount, type, reference, note, idempotencyKey);
+        return adjust(userId, "credit", amount, type, reference, note, idempotencyKey, null);
     }
 
     /** True if the user's wallet holds a ledger row with this key (wallet-service by-key endpoint, #137):
@@ -65,8 +72,9 @@ public class WalletServiceClient {
     }
 
     private WalletResult adjust(UUID userId, String action, BigDecimal amount, String type, String reference,
-                                 String note, String idempotencyKey) {
-        AdjustBalanceRequest request = new AdjustBalanceRequest(amount, type, reference, note, idempotencyKey);
+                                 String note, String idempotencyKey, Boolean stepUpConfirmed) {
+        AdjustBalanceRequest request = new AdjustBalanceRequest(amount, type, reference, note, idempotencyKey,
+            stepUpConfirmed);
         return restClient.post()
             .uri("/wallets/{userId}/{action}", userId, action)
             .body(request)

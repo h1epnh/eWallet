@@ -20,9 +20,9 @@ ingress:
 # Operator 2026-11-28: only pods for issues in progress (#137 wallet/transfer, #135 lucky-money)
 # stay up; set an entry back to 1 (or delete it) when its issue becomes active again.
 replicaOverrides:
-  lucky-money-service: 0
+  lucky-money-service: 1
   transfer-service: 0
-  bill-payment-service: 0
+  bill-payment-service: 1
   bnpl-service: 0
   family-wallet-service: 0
   fund-service: 0
@@ -31,12 +31,12 @@ replicaOverrides:
   payment-request-service: 0
   topup-service: 0
   mock-bank-gateway: 0
-  shell: 0
+  shell: 1
   mfe-auth: 0
   mfe-wallet: 0
   mfe-topup: 0
   mfe-transfer: 0
-  mfe-bill-payment: 0
+  mfe-bill-payment: 1
 
 # Issue #131 (ADR-06 phương án B): SNS/SQS notification layer OFF on the local cluster. Keep false
 # unless the operator explicitly decides to run against real AWS.

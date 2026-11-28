@@ -12,5 +12,7 @@ public enum BillCategory {
     TV_CABLE,
     DIGITAL_SUBSCRIPTION,
     ENTERTAINMENT_STREAMING,
-    APP_STORE_CODE
+    APP_STORE_CODE,
+    /** Issue #42 - tuition (generic "mã học sinh"/customerCode, no school-system brand); carries a flat platform fee. */
+    TUITION
 }

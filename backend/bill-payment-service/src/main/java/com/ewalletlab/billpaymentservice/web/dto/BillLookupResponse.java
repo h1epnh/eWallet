@@ -9,6 +9,13 @@ public record BillLookupResponse(
     String customerCode,
     String customerName,
     BigDecimal amount,
-    String period
+    String period,
+    /** Issue #42 - flat service fee shown apart from the bill amount (0 except TUITION). */
+    BigDecimal platformFee,
+    BigDecimal totalAmount
 ) {
+    public BillLookupResponse(BillCategory category, String customerCode, String customerName, BigDecimal amount,
+                              String period) {
+        this(category, customerCode, customerName, amount, period, BigDecimal.ZERO, amount);
+    }
 }

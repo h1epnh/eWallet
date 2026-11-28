@@ -80,7 +80,7 @@ class GiftCardServiceTests {
         assertEquals(GiftCardStatus.SENT, card.getStatus());
         assertEquals(new BigDecimal("50000"), card.getAmount());
 
-        verify(walletServiceClient, times(1)).debit(eq(senderId), eq(new BigDecimal("50000")), eq("TRANSFER_OUT"), anyString(), anyString(), anyString());
+        verify(walletServiceClient, times(1)).debit(eq(senderId), eq(new BigDecimal("50000")), eq("TRANSFER_OUT"), anyString(), anyString(), anyString(), anyBoolean());
         // Issue #56: the recipient credit is NOT called inline any more — it is an outbox row written with the card.
         verify(walletServiceClient, never()).credit(any(), any(), anyString(), anyString(), anyString());
         verify(walletServiceClient, never()).credit(any(), any(), anyString(), anyString(), anyString(), anyString());
@@ -208,7 +208,7 @@ class GiftCardServiceTests {
 
         assertEquals("K1", card.getIdempotencyKey());
         verify(walletServiceClient).debit(eq(keySender), any(), eq("TRANSFER_OUT"), anyString(), anyString(),
-            eq("giftcard-send:" + keySender + ":K1"));
+            eq("giftcard-send:" + keySender + ":K1"), anyBoolean());
     }
 
     @Test
@@ -268,7 +268,7 @@ class GiftCardServiceTests {
 
         ResponseStatusException e = assertThrows(ResponseStatusException.class, () -> giftCardService.send(req));
         assertEquals(HttpStatus.CONFLICT, e.getStatusCode());
-        verify(walletServiceClient, never()).debit(any(), any(), anyString(), anyString(), anyString(), anyString());
+        verify(walletServiceClient, never()).debit(any(), any(), anyString(), anyString(), anyString(), anyString(), anyBoolean());
         verify(repository, never()).save(any());
     }
 
@@ -281,9 +281,170 @@ class GiftCardServiceTests {
         giftCardService.send(req);
         giftCardService.send(req);
         org.mockito.ArgumentCaptor<String> keys = org.mockito.ArgumentCaptor.forClass(String.class);
-        verify(walletServiceClient, times(2)).debit(any(), any(), anyString(), anyString(), anyString(), keys.capture());
+        verify(walletServiceClient, times(2)).debit(any(), any(), anyString(), anyString(), anyString(), keys.capture(), anyBoolean());
         assertNotEquals(keys.getAllValues().get(0), keys.getAllValues().get(1));
         verify(repository, never()).findBySenderIdAndIdempotencyKey(any(), any());
         verify(walletServiceClient, never()).hasTransactionWithKey(any(), anyString());
+    }
+
+    // ---- Issue #141: wallet 428 step-up (daily total over QĐ 2345) ----
+
+    private SendGiftCardRequestDto stepUpReq(boolean confirmed) {
+        return new SendGiftCardRequestDto(keySender, "A", "0987654321", new BigDecimal("50000"), "BIRTHDAY_CHEER", "hi",
+            confirmed);
+    }
+
+    @Test
+    void wallet428_isMappedTo428WithWalletMessage_noCardNoOutboxNoCredit() {
+        when(userServiceClient.findByPhone("0987654321"))
+            .thenReturn(new UserServiceClient.UserResponse(keyRecipient, "0987654321", "B"));
+        when(walletServiceClient.debit(any(), any(), anyString(), anyString(), anyString(), anyString(), eq(false)))
+            .thenThrow(org.springframework.web.client.HttpClientErrorException.create(HttpStatus.PRECONDITION_REQUIRED,
+                "Precondition Required", new org.springframework.http.HttpHeaders(),
+                "Tổng tiền ra trong ngày vượt 20 triệu, cần xác thực bổ sung".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                java.nio.charset.StandardCharsets.UTF_8));
+
+        ResponseStatusException e = assertThrows(ResponseStatusException.class, () -> giftCardService.send(stepUpReq(false)));
+
+        assertEquals(HttpStatus.PRECONDITION_REQUIRED, e.getStatusCode());
+        assertEquals("Tổng tiền ra trong ngày vượt 20 triệu, cần xác thực bổ sung", e.getReason());
+        verify(repository, never()).save(any());
+        verify(outboxRepository, never()).save(any(OutboxEvent.class));
+        verify(walletServiceClient, never()).credit(any(), any(), anyString(), anyString(), anyString());
+        verify(walletServiceClient, never()).credit(any(), any(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void wallet428_emptyBody_usesDefaultVietnameseMessage() {
+        when(userServiceClient.findByPhone("0987654321"))
+            .thenReturn(new UserServiceClient.UserResponse(keyRecipient, "0987654321", "B"));
+        when(walletServiceClient.debit(any(), any(), anyString(), anyString(), anyString(), anyString(), anyBoolean()))
+            .thenThrow(org.springframework.web.client.HttpClientErrorException.create(HttpStatus.PRECONDITION_REQUIRED,
+                "Precondition Required", new org.springframework.http.HttpHeaders(), new byte[0],
+                java.nio.charset.StandardCharsets.UTF_8));
+
+        ResponseStatusException e = assertThrows(ResponseStatusException.class, () -> giftCardService.send(stepUpReq(false)));
+
+        assertEquals(HttpStatus.PRECONDITION_REQUIRED, e.getStatusCode());
+        assertTrue(e.getReason().contains("xác thực bổ sung"));
+    }
+
+    @Test
+    void stepUpConfirmedTrue_isForwardedToWalletDebit() {
+        when(userServiceClient.findByPhone("0987654321"))
+            .thenReturn(new UserServiceClient.UserResponse(keyRecipient, "0987654321", "B"));
+        when(repository.save(any(GiftCardTransfer.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        giftCardService.send(stepUpReq(true));
+
+        verify(walletServiceClient).debit(any(), any(), anyString(), anyString(), anyString(), anyString(), eq(true));
+    }
+
+    // ---- Issue #142: REFUNDED tombstone keeps the (sender, key) slot ----
+
+    private GiftCardTransfer tombstone(String key) {
+        GiftCardTransfer t = cardFor(key, "50000");
+        t.markRefunded();
+        return t;
+    }
+
+    @Test
+    void keyed_replayAfterOutboxCompensation_tombstoneFound_409_noWalletCalls_noNewCard() {
+        var req = keyed("T1", "50000");
+        when(repository.findBySenderIdAndIdempotencyKey(keySender, "T1")).thenReturn(Optional.of(tombstone("T1")));
+
+        ResponseStatusException e = assertThrows(ResponseStatusException.class, () -> giftCardService.send(req));
+
+        assertEquals(HttpStatus.CONFLICT, e.getStatusCode());
+        assertTrue(e.getReason().contains("đã hoàn tiền"));
+        verifyNoInteractions(walletServiceClient);
+        verify(repository, never()).save(any());
+        verify(outboxRepository, never()).save(any(OutboxEvent.class));
+    }
+
+    @Test
+    void compensateGiftCard_tombstonesInsteadOfDeleting_andEnqueuesRefund() {
+        LuckyMoneyMutationExecutor executor = new LuckyMoneyMutationExecutor(
+            mock(LuckyMoneyRepository.class), repository, outboxRepository, new ObjectMapper());
+        GiftCardTransfer card = cardFor("T2", "50000");
+        UUID id = UUID.randomUUID();
+        when(repository.findById(id)).thenReturn(Optional.of(card));
+
+        executor.compensateGiftCard(id, keySender, keyRecipient, new BigDecimal("50000"));
+
+        assertEquals(GiftCardStatus.REFUNDED, card.getStatus());
+        assertEquals("T2", card.getIdempotencyKey());
+        verify(repository).save(card);
+        verify(repository, never()).delete(any());
+        org.mockito.ArgumentCaptor<OutboxEvent> cap = org.mockito.ArgumentCaptor.forClass(OutboxEvent.class);
+        verify(outboxRepository).save(cap.capture());
+        assertEquals(OutboxEventType.GIFT_CARD_REFUND_SENDER, cap.getValue().getEventType());
+    }
+
+    @Test
+    void keyed_saveFails_tombstoneIsWrittenBeforeTheRefund() {
+        var req = keyed("T3", "50000");
+        when(repository.findBySenderIdAndIdempotencyKey(keySender, "T3")).thenReturn(Optional.empty());
+        when(walletServiceClient.hasTransactionWithKey(any(), anyString())).thenReturn(false);
+        when(repository.save(any(GiftCardTransfer.class))).thenThrow(new RuntimeException("outbox down"));
+
+        assertThrows(ResponseStatusException.class, () -> giftCardService.send(req));
+
+        org.mockito.InOrder order = inOrder(repository, walletServiceClient);
+        org.mockito.ArgumentCaptor<GiftCardTransfer> t = org.mockito.ArgumentCaptor.forClass(GiftCardTransfer.class);
+        order.verify(repository).saveAndFlush(t.capture());
+        order.verify(walletServiceClient).credit(eq(keySender), any(), eq("REFUND"), anyString(), anyString(),
+            eq("refund:giftcard-send:" + keySender + ":T3"));
+        assertEquals(GiftCardStatus.REFUNDED, t.getValue().getStatus());
+        assertEquals("T3", t.getValue().getIdempotencyKey());
+    }
+
+    @Test
+    void keyed_raceWinnerFailedButLoserSavedCard_winnerMustNotRefund_returnsFundedCard() {
+        // A's save failed (not a unique violation) and A would refund; B already owns the slot with a funded card.
+        var req = keyed("T4", "50000");
+        GiftCardTransfer bsCard = cardFor("T4", "50000");
+        when(repository.findBySenderIdAndIdempotencyKey(keySender, "T4"))
+            .thenReturn(Optional.empty())       // pre-check
+            .thenReturn(Optional.empty())       // catch: winner lookup, B not committed yet
+            .thenReturn(Optional.of(bsCard));   // after tombstone unique violation: B's card owns the slot
+        when(walletServiceClient.hasTransactionWithKey(any(), anyString())).thenReturn(false);
+        when(repository.save(any(GiftCardTransfer.class))).thenThrow(new RuntimeException("outbox down"));
+        when(repository.saveAndFlush(any(GiftCardTransfer.class)))
+            .thenThrow(new org.springframework.dao.DataIntegrityViolationException("uk_gift_card_sender_idempotency"));
+
+        assertSame(bsCard, giftCardService.send(req));
+        verify(walletServiceClient, never()).credit(any(), any(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void keyed_raceLoserFindsTombstone_409_noCard() {
+        var req = keyed("T5", "50000");
+        when(repository.findBySenderIdAndIdempotencyKey(keySender, "T5"))
+            .thenReturn(Optional.empty())
+            .thenReturn(Optional.of(tombstone("T5")));
+        when(walletServiceClient.hasTransactionWithKey(any(), anyString())).thenReturn(false);
+        when(repository.save(any(GiftCardTransfer.class)))
+            .thenThrow(new org.springframework.dao.DataIntegrityViolationException("uk_gift_card_sender_idempotency"));
+
+        ResponseStatusException e = assertThrows(ResponseStatusException.class, () -> giftCardService.send(req));
+        assertEquals(HttpStatus.CONFLICT, e.getStatusCode());
+        verify(walletServiceClient, never()).credit(any(), any(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void refundedTombstone_isHiddenFromListsAndGet() {
+        UUID id = UUID.randomUUID();
+        GiftCardTransfer live = cardFor("L1", "50000");
+        when(repository.findBySenderIdOrderByCreatedAtDesc(keySender)).thenReturn(java.util.List.of(tombstone("T6"), live));
+        when(repository.findByRecipientUserIdOrderByCreatedAtDesc(keyRecipient)).thenReturn(java.util.List.of(tombstone("T7")));
+        when(repository.findById(id)).thenReturn(Optional.of(tombstone("T8")));
+
+        assertEquals(java.util.List.of(live), giftCardService.getSent(keySender));
+        assertTrue(giftCardService.getReceived(keyRecipient).isEmpty());
+        assertEquals(HttpStatus.NOT_FOUND,
+            assertThrows(ResponseStatusException.class, () -> giftCardService.get(id)).getStatusCode());
+        assertThrows(ResponseStatusException.class, () -> giftCardService.open(id, null));
+        assertThrows(ResponseStatusException.class, () -> giftCardService.reply(id, null, "cam on"));
     }
 }

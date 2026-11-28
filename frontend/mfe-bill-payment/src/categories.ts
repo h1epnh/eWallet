@@ -7,4 +7,5 @@ export const BILL_CATEGORIES: { key: BillCategory; icon: string; label: string }
   { key: 'WATER', icon: 'water_drop', label: 'Tiền nước' },
   { key: 'INTERNET', icon: 'wifi', label: 'Internet' },
   { key: 'TV_CABLE', icon: 'live_tv', label: 'Truyền hình cáp' },
+  { key: 'TUITION', icon: 'school', label: 'Học phí' },
 ];

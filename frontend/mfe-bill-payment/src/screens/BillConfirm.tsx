@@ -97,7 +97,9 @@ export function BillConfirm({
 
   const selectedVoucher = usableVouchers.find((v) => v.id === selectedVoucherId);
   const discountAmount = selectedVoucher ? Math.min(bill.amount, selectedVoucher.discountAmount) : 0;
-  const finalAmount = Math.max(0, bill.amount - discountAmount);
+  // Issue #42: flat service fee (TUITION) on top of the bill; vouchers discount the bill only, never the fee.
+  const platformFee = bill.platformFee ?? 0;
+  const finalAmount = Math.max(0, bill.amount - discountAmount) + platformFee;
 
   // Tự động gợi ý chuyển sang Ví Trả Sau nếu ví chính không đủ mà Ví Trả Sau đủ hạn mức
   useEffect(() => {
@@ -152,6 +154,7 @@ export function BillConfirm({
         {discountAmount > 0 && (
           <Row label="Giảm giá voucher" value={`-${formatVnd(discountAmount)}`} highlight />
         )}
+        {platformFee > 0 && <Row label="Phí dịch vụ" value={formatVnd(platformFee)} />}
         <Row label="Tổng thanh toán" value={formatVnd(finalAmount)} strong />
       </Card>
 
@@ -363,6 +366,7 @@ export function BillConfirm({
       </div>
 
       {/* Issue #26: Toggle đăng ký thanh toán tự động (Auto-debit) */}
+      {bill.category !== 'TUITION' && (
       <div
         style={{
           marginTop: 14,
@@ -475,6 +479,7 @@ export function BillConfirm({
           </div>
         )}
       </div>
+      )}
 
       {error && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '16px 0 0' }}>

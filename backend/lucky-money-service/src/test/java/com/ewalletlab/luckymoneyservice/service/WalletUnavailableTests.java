@@ -45,6 +45,9 @@ class WalletUnavailableTests {
         when(wallet.debit(any(), any(), anyString(), anyString(), anyString(), anyString())).thenThrow(
             HttpServerErrorException.create(HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable", new HttpHeaders(),
                 "Không thể xác minh định danh lúc này, vui lòng thử lại sau".getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
+        when(wallet.debit(any(), any(), anyString(), anyString(), anyString(), anyString(), anyBoolean())).thenThrow(
+            HttpServerErrorException.create(HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable", new HttpHeaders(),
+                "Không thể xác minh định danh lúc này, vui lòng thử lại sau".getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
         LuckyMoneyMutationExecutor executor = new LuckyMoneyMutationExecutor(luckyRepo, cardRepo, outboxRepo, new ObjectMapper());
         luckyService = new LuckyMoneyService(luckyRepo, users, wallet, executor, 48);
         cardService = new GiftCardService(cardRepo, users, wallet, executor);

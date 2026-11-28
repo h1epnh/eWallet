@@ -7,7 +7,8 @@ export type BillCategory =
   | 'TV_CABLE'
   | 'DIGITAL_SUBSCRIPTION'
   | 'ENTERTAINMENT_STREAMING'
-  | 'APP_STORE_CODE';
+  | 'APP_STORE_CODE'
+  | 'TUITION';
 
 export type BillLookupResponse = {
   category: BillCategory;
@@ -15,6 +16,9 @@ export type BillLookupResponse = {
   customerName: string;
   amount: number;
   period: string;
+  /** Issue #42 - flat service fee shown apart from the bill amount (0 except TUITION). */
+  platformFee?: number;
+  totalAmount?: number;
 };
 
 export type PaymentSource = 'MAIN_WALLET' | 'BNPL_WALLET';
@@ -31,6 +35,9 @@ export type BillPaymentReceipt = {
   voucherId?: string;
   finalAmount?: number;
   paymentSource?: PaymentSource;
+  /** Issue #42 - flat service fee on top of the bill (TUITION only) and the total actually charged. */
+  platformFee?: number;
+  totalCharged?: number;
 };
 
 /** Issue #26 — Auto-debit Mandates, persisted server-side in bill-payment-service

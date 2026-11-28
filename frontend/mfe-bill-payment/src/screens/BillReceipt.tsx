@@ -35,6 +35,12 @@ export function BillReceipt({
               Đã thanh toán <strong>{formatVnd(receipt.amount)}</strong> cho <strong>{categoryLabel}</strong> (mã KH {receipt.customerCode})
             </p>
           )}
+          {receipt.platformFee && receipt.platformFee > 0 ? (
+            <div style={{ textAlign: 'center', fontSize: 12.5, color: 'var(--el-muted)' }}>
+              <div>Phí dịch vụ: <strong style={{ color: 'var(--el-ink)' }}>{formatVnd(receipt.platformFee)}</strong> (tính riêng, ngoài số tiền hoá đơn)</div>
+              <div>Tổng đã trừ: <strong style={{ color: 'var(--el-ink)' }}>{formatVnd(receipt.totalCharged ?? ((receipt.finalAmount ?? receipt.amount) + receipt.platformFee))}</strong></div>
+            </div>
+          ) : null}
           {receipt.paymentSource === 'BNPL_WALLET' ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '4px 0', background: 'var(--el-accent-soft)', padding: '4px 10px', borderRadius: 8 }}>
               <Icon name="credit_card" size={16} style={{ color: 'var(--el-accent-ink)' }} />

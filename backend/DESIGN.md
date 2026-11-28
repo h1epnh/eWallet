@@ -1135,6 +1135,16 @@ ký qua Ingress):
   kém, nhưng sẽ phá vỡ tính nhất quán "mọi rule không phải balance đều chạy trước balance trong
   `debitOnce`" (đúng thứ tự monthly-limit → step-up → balance hiện tại).
 
+## Thanh toán học phí (issue #42) — `bill-payment-service`
+
+- **Nguồn (đã verify trực tiếp, agent-designer fetch momo.vn 2026-10-18, đăng 08/04/2026)**: https://momo.vn/tin-tuc/thong-bao/bieu-phi-moi-va-uu-dai-khi-thanh-toan-hoc-phi-ssc-8599 - "Phí trước đây là 1% tối thiểu 10.000vnd/hoá đơn. Nay chỉ còn 5.000vnd/hoá đơn." => phí dịch vụ cố định 5.000đ/hoá đơn. (Dev không tự fetch lại; số liệu lấy từ ticket #42, nguồn do agent-designer ghi.) Tên các hệ thống học phí khác chưa tự xác minh nên không dùng trong code/UI; chỉ dùng "mã học sinh"/`customerCode` generic. Toàn bộ vẫn là mock biller.
+- `BillCategory.TUITION`; `BillPayment.platform_fee` (cột nullable, hàng cũ = 0) lưu RIÊNG khỏi `amount`/`final_amount` (auditability). Số tiền trừ nguồn tiền = `finalAmount` (sau voucher) + `platformFee`, cho cả `MAIN_WALLET` (debit) và `BNPL_WALLET` (draw + kiểm hạn mức + step-up > 10tr theo tổng); hoàn tiền khi lưu lỗi hoàn đủ tổng. Note ví: "Thanh toán hoá đơn học phí (mock biller) (phí dịch vụ 5.000đ)".
+- **Quyết định**: voucher chỉ giảm trên số tiền học phí gốc, KHÔNG giảm `platformFee` (voucher claim gọi với `originalAmount`).
+- `GET /bills/lookup` trả thêm `platformFee`, `totalAmount`; receipt `/bills/pay` trả thêm `platformFee`, `totalCharged`. Category khác: `platformFee = 0`.
+- Chỉ thanh toán một lần: `registerAutoBill` với TUITION -> 400 (đường auto-debit/approve-spike không tính phí nên cố tình chặn, auto-pay học phí để ticket riêng).
+- DB đã có: CHECK `bill_payments_category_check` phải nới thêm 'TUITION' (đã ALTER trên Kiri); `platform_fee` do ddl-auto tự thêm. `auto_bill_registrations` không cần vì TUITION bị chặn.
+- FE `mfe-bill-payment`: category "Học phí", dòng "Phí dịch vụ" riêng ở màn xác nhận và biên lai, ẩn công tắc Auto-debit cho TUITION.
+
 ## Chia tiền (split-bill, issue #11) — `payment-request-service`
 
 **Không phải điểm rẽ kiến trúc** — issue #11 tự nêu rõ đây KHÔNG cần hỏi trước (khác #12/#13/#14):
@@ -2407,6 +2417,20 @@ Tích hợp tính năng gửi Thiệp mừng điện tử kèm tiền (E-Gift Ca
 
 `POST /gift-cards/send` nhận thêm `idempotencyKey` TUỲ CHỌN (tối đa 100 ký tự; trống = hành vi cũ, mỗi lần là một thiệp và một lần trừ tiền). Có khoá: (1) `GiftCardTransfer.idempotency_key` + UNIQUE `(sender_id, idempotency_key)` (`uk_gift_card_sender_idempotency`, NULL không va chạm); (2) key debit xác định `giftcard-send:<senderId>:<key>` nên wallet-service dedupe lần trừ tiền; (3) replay tìm thấy thiệp cùng `(senderId,key)` thì trả đúng thiệp đó, không gọi wallet, không outbox mới; (4) song song: kẻ thua unique constraint tra lại thiệp của người thắng và trả về, KHÔNG chạy `refundSenderAfterFailedSave`; (5) **cùng key khác payload** (người nhận/số tiền/mẫu/lời chúc) -> **409** (quyết định của agent-dev, không im lặng trả thiệp khác).
 **Replay sau khi đã hoàn tiền (điểm dừng của ticket)**: nếu lần đầu bị `refundSenderAfterFailedSave` (ví có dòng `refund:<debitKey>`), replay cùng key sẽ gặp debit no-op ở wallet và tạo thẻ KHÔNG có tiền. Xử lý: trước khi debit, tra `GET /wallets/{sender}/transactions/by-key/refund:<debitKey>` (endpoint #137, không đổi hợp đồng wallet); có thì **409** yêu cầu dùng key mới; lỗi tra cứu thì lỗi (fail-closed, chưa trừ gì). **Rủi ro còn lại (ghi rõ, chưa xử lý)**: (a) nhánh `compensateGiftCard` (outbox ghi có người nhận lỗi vĩnh viễn) xoá thẻ và hoàn tiền bằng key là id outbox, không phải `refund:<debitKey>`, nên replay cùng key sau đó vẫn tạo thẻ không tiền; cần tombstone (soft-delete) ở ticket riêng; (b) hai request song song mà người thắng lỗi lưu rồi hoàn tiền trong lúc người thua chèn thẻ thành công: cần lỗi DB đồng thời, hiếm. Ngoài phạm vi: frontend chưa gửi key.
+
+### 0b. Step-up 428 của ví khi gửi thiệp (issue #141)
+
+`GiftCardService.send` truyền `stepUpConfirmed` (từ request) xuống `POST /wallets/{id}/debit` (trường `stepUpConfirmed` của wallet `AdjustBalanceRequest`; không đổi hợp đồng wallet). Ví từ chối 428 khi tổng tiền ra trong ngày vượt ngưỡng QĐ 2345 mà chưa xác nhận; `send` map 428 -> 428 kèm thông điệp của ví (rỗng thì dùng câu mặc định tiếng Việt). Ví từ chối TRƯỚC khi thực thi nên không tạo thẻ, không outbox, không refund. Lì xì (`LuckyMoneyService`) vẫn gọi debit không truyền cờ này, chưa xử lý (ngoài phạm vi #141).
+
+### 0c. Vòng đời trạng thái và tombstone `REFUNDED` (issue #142)
+
+`GiftCardStatus`: `SENT -> OPENED`, và `REFUNDED` (tombstone). Thẻ `REFUNDED` là thẻ không có tiền đứng sau (người gửi đã được hoàn); hàng được GIỮ để slot UNIQUE `(sender_id, idempotency_key)` còn đó.
+- `compensateGiftCard` (outbox credit người nhận lỗi vĩnh viễn): `delete` -> chuyển thẻ sang `REFUNDED` + enqueue refund như cũ.
+- `send` lưu thất bại sau khi đã debit (có key): TRƯỚC khi hoàn tiền, ghi tombstone (`saveRefundedTombstone`, saveAndFlush) để chiếm slot. Unique constraint của DB quyết định nguyên tử: nếu insert báo vi phạm unique thì đã có thẻ của request song song (được tài trợ bởi đúng 1 lần debit) -> trả thẻ đó và KHÔNG hoàn tiền; ghi được tombstone thì request song song sau đó lưu thẻ sẽ vi phạm unique và nhận 409. Không đổi thứ tự debit/save, không đổi hợp đồng wallet. Lỗi khác khi ghi tombstone (DB sập) thì rơi về lớp phòng thủ cũ (check `refund:<debitKey>` ở ví).
+- Replay cùng key gặp tombstone (ở pre-check hay sau race): 409 "đã hoàn tiền, dùng key mới", không gọi wallet.
+- Ẩn: `REFUNDED` không hiện ở `/received`, `/sent`; `get`/`open`/`reply` trả 404 (như hàng đã xóa trước đây). Dòng này vẫn nằm trong bảng để audit.
+- Nếu hoàn tiền thất bại sau khi đã ghi tombstone (log `GIFTCARD_SEND_MONEY_STUCK`) thì key bị khóa fail-closed, cần đối soát tay.
+- DB đã có sẵn: CHECK `gift_card_transfers_status_check` phải nới (`ALTER TABLE ... DROP/ADD CONSTRAINT` thêm `REFUNDED`), ddl-auto không tự làm.
 
 ### 1. Khác biệt cốt lõi giữa Lì xì (Lucky Money) và Thiệp mừng (Gift Cards)
 - **Lì xì (Issue #10)**: Sử dụng cơ chế Escrow 48h — tiền rời ví người gửi nhưng được giữ trong quỹ treo, người nhận phải chủ động bấm "Nhận lì xì" thì tiền mới vào ví; nếu quá hạn 48h, hệ thống tự động hoàn tiền về ví người gửi.

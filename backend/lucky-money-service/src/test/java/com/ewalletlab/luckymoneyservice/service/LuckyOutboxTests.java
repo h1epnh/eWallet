@@ -132,7 +132,7 @@ class LuckyOutboxTests {
 
     @Test
     void giftCardDebitFailureCreatesNoCardNorOutbox() {
-        when(wallet.debit(any(), any(), anyString(), anyString(), anyString(), anyString()))
+        when(wallet.debit(any(), any(), anyString(), anyString(), anyString(), anyString(), anyBoolean()))
             .thenThrow(http(HttpStatus.CONFLICT, "Insufficient"));
         var req = new SendGiftCardRequestDto(sender, "A", "0987654321", amount, "BIRTHDAY_CHEER", "x", false);
 
@@ -203,12 +203,13 @@ class LuckyOutboxTests {
     }
 
     @Test
-    void giftCardPermanentFailureDeletesCardAndEnqueuesSenderRefund() {
+    void giftCardPermanentFailureTombstonesCardAndEnqueuesSenderRefund() {
         var req = new SendGiftCardRequestDto(sender, "A", "0987654321", amount, "BIRTHDAY_CHEER", "x", false);
         cardService.send(req);
         OutboxEvent ev = saved.get(0);
         assertEquals(OutboxEventType.GIFT_CARD_CREDIT_RECIPIENT, ev.getEventType());
-        when(cardRepo.findById(any())).thenReturn(Optional.of(mock(GiftCardTransfer.class)));
+        GiftCardTransfer card = mock(GiftCardTransfer.class);
+        when(cardRepo.findById(any())).thenReturn(Optional.of(card));
         LuckyOutboxRelay relay = new LuckyOutboxRelay(outboxRepo, executor, wallet, new ObjectMapper());
         when(wallet.credit(eq(recipient), any(), anyString(), anyString(), anyString(), anyString()))
             .thenThrow(http(HttpStatus.BAD_REQUEST, "bad"));
@@ -216,7 +217,9 @@ class LuckyOutboxTests {
         for (int i = 0; i < LuckyOutboxRelay.PERMANENT_FAILURE_ATTEMPTS; i++) relay.relayOnce(ev);
 
         assertEquals(OutboxEventStatus.FAILED, ev.getStatus());
-        verify(cardRepo).delete(any(GiftCardTransfer.class));
+        verify(cardRepo, never()).delete(any(GiftCardTransfer.class));  // #142: tombstone, never delete
+        verify(card).markRefunded();
+        verify(cardRepo).save(card);
         assertTrue(saved.stream().anyMatch(e -> e.getEventType() == OutboxEventType.GIFT_CARD_REFUND_SENDER));
     }
 

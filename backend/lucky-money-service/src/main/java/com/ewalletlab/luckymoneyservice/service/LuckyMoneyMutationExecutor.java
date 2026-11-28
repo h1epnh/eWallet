@@ -128,11 +128,26 @@ class LuckyMoneyMutationExecutor {
         return saved;
     }
 
-    /** Issue #56 — recipient credit permanently failed: delete the phantom card and enqueue the
+    /** Issue #142 - claims the (sender, key) slot with a REFUNDED tombstone BEFORE the sender is refunded after a
+     * failed save. The DB unique constraint decides atomically: a DataIntegrityViolationException means a card
+     * (a parallel identical request's) already owns the slot and is funded by the single debit, so the caller
+     * must NOT refund. Flushed so the violation surfaces here, not at commit. */
+    @Transactional
+    void saveRefundedTombstone(GiftCardTransfer card) {
+        card.markRefunded();
+        giftCardRepository.saveAndFlush(card);
+    }
+
+    /** Issue #56 — recipient credit permanently failed: tombstone the phantom card (#142) and enqueue the
      * sender's REFUND, atomically (replaces the old inline "CRITICAL: failed to compensate" log). */
     @Transactional
     void compensateGiftCard(UUID cardId, UUID senderId, UUID recipientId, BigDecimal amount) {
-        giftCardRepository.findById(cardId).ifPresent(giftCardRepository::delete);
+        // Issue #142: tombstone instead of delete - the (sender, idempotency_key) slot must survive so a replay of the
+        // same key cannot hit the wallet's idempotent no-op debit and mint a card with no money behind it.
+        giftCardRepository.findById(cardId).ifPresent(card -> {
+            card.markRefunded();
+            giftCardRepository.save(card);
+        });
         enqueue(OutboxEventType.GIFT_CARD_REFUND_SENDER, new OutboxPayload(cardId, senderId, amount, "REFUND",
             recipientId.toString(), "Hoàn tiền gửi thiệp mừng do lỗi chuyển khoản", senderId));
     }

@@ -55,6 +55,13 @@ public class BillPaymentService {
     private static final Logger log = LoggerFactory.getLogger(BillPaymentService.class);
     private static final DateTimeFormatter PERIOD_FORMAT = DateTimeFormatter.ofPattern("MM/yyyy");
     private static final BigDecimal STEP_UP_THRESHOLD = new BigDecimal("10000000");
+    /** Issue #42 - flat TUITION service fee, verified at momo.vn/tin-tuc/thong-bao/bieu-phi-moi-va-uu-dai-khi-thanh-toan-hoc-phi-ssc-8599
+     * (posted 08/04/2026): "Nay chỉ còn 5.000vnd/hoá đơn". Not discounted by vouchers. See DESIGN.md. */
+    static final BigDecimal TUITION_PLATFORM_FEE = new BigDecimal("5000");
+
+    static BigDecimal platformFeeFor(BillCategory category) {
+        return category == BillCategory.TUITION ? TUITION_PLATFORM_FEE : BigDecimal.ZERO;
+    }
 
     private final BillPaymentRepository billPaymentRepository;
     private final AutoBillRegistrationRepository autoBillRegistrationRepository;
@@ -94,7 +101,8 @@ public class BillPaymentService {
         }
         BigDecimal amount = mockDueAmount(category, customerCode);
         String customerName = mockCustomerName(customerCode);
-        return new BillLookupResponse(category, customerCode, customerName, amount, "Kỳ " + period);
+        BigDecimal fee = platformFeeFor(category);
+        return new BillLookupResponse(category, customerCode, customerName, amount, "Kỳ " + period, fee, amount.add(fee));
     }
 
     public BillPaymentReceiptDto pay(BillPayRequestDto request) {
@@ -124,6 +132,8 @@ public class BillPaymentService {
 
         BigDecimal discountAmount = BigDecimal.ZERO;
         BigDecimal finalAmount = originalAmount;
+        // Issue #42: flat fee on top of the (voucher-discounted) bill; vouchers only discount the bill itself.
+        final BigDecimal platformFee = platformFeeFor(request.category());
 
         // 1. Áp dụng voucher nếu có
         if (request.voucherId() != null) {
@@ -150,10 +160,13 @@ public class BillPaymentService {
             }
         }
 
+        // Total taken from the funding source = bill after voucher + platform fee (#42).
+        final BigDecimal charge = finalAmount.add(platformFee);
+
         // 2. Phân nhánh nguồn tiền thanh toán (Issue #37: MAIN_WALLET vs BNPL_WALLET)
         if (request.getPaymentSource() == PaymentSource.BNPL_WALLET) {
             // Ràng buộc Step-up #15 cho BNPL > 10M
-            if (finalAmount.compareTo(STEP_UP_THRESHOLD) > 0 && !request.isStepUpConfirmed()) {
+            if (charge.compareTo(STEP_UP_THRESHOLD) > 0 && !request.isStepUpConfirmed()) {
                 cleanupPendingPayment(pendingPayment);
                 if (request.voucherId() != null) {
                     loyaltyServiceClient.revertVoucher(request.voucherId(), request.userId());
@@ -182,7 +195,7 @@ public class BillPaymentService {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Bạn chưa mở Ví Trả Sau. Vui lòng mở Ví Trả Sau trước khi thanh toán.");
             }
 
-            if (bnplWallet.availableLimit() == null || bnplWallet.availableLimit().compareTo(finalAmount) < 0) {
+            if (bnplWallet.availableLimit() == null || bnplWallet.availableLimit().compareTo(charge) < 0) {
                 cleanupPendingPayment(pendingPayment);
                 if (request.voucherId() != null) {
                     loyaltyServiceClient.revertVoucher(request.voucherId(), request.userId());
@@ -192,11 +205,12 @@ public class BillPaymentService {
             }
 
             String note = "Thanh toán hoá đơn " + describeCategory(request.category())
-                + (discountAmount.signum() > 0 ? " (voucher -" + discountAmount + "đ)" : " (mock biller)");
+                + (discountAmount.signum() > 0 ? " (voucher -" + discountAmount + "đ)" : " (mock biller)")
+                + (platformFee.signum() > 0 ? " (phí dịch vụ " + formatVnd(platformFee) + ")" : "");
 
             BnplServiceClient.BnplWalletDto drawResult;
             try {
-                drawResult = bnplServiceClient.draw(request.userId(), finalAmount, note);
+                drawResult = bnplServiceClient.draw(request.userId(), charge, note);
             } catch (HttpClientErrorException e) {
                 cleanupPendingPayment(pendingPayment);
                 if (request.voucherId() != null) {
@@ -218,13 +232,14 @@ public class BillPaymentService {
             pendingPayment.setStatus(BillPaymentStatus.PAID);
             pendingPayment.setDiscountAmount(discountAmount);
             pendingPayment.setFinalAmount(finalAmount);
+            pendingPayment.setPlatformFee(platformFee);
             pendingPayment.setPaymentSource(PaymentSource.BNPL_WALLET);
             BillPayment saved;
             try {
                 saved = billPaymentRepository.save(pendingPayment);
             } catch (Exception e) {
                 try {
-                    bnplServiceClient.refund(request.userId(), finalAmount, "Hoàn trả hạn mức do lỗi lưu biên lai hoá đơn");
+                    bnplServiceClient.refund(request.userId(), charge, "Hoàn trả hạn mức do lỗi lưu biên lai hoá đơn");
                 } catch (Exception refundEx) {
                     log.error("Lỗi khi bồi hoàn hạn mức Ví Trả Sau cho user {}: {}", request.userId(), refundEx.getMessage());
                 }
@@ -243,17 +258,18 @@ public class BillPaymentService {
             return new BillPaymentReceiptDto(
                 saved.getId(), saved.getUserId(), saved.getCategory(), saved.getCustomerCode(),
                 saved.getAmount(), remainingLimit, saved.getCreatedAt(),
-                discountAmount, request.voucherId(), finalAmount, PaymentSource.BNPL_WALLET);
+                discountAmount, request.voucherId(), finalAmount, PaymentSource.BNPL_WALLET, platformFee, charge);
         }
 
         // 3. Trừ tiền ví chính với finalAmount (Nguồn tiền MAIN_WALLET)
         WalletServiceClient.DebitResult debitResult;
         try {
             String note = "Thanh toán hoá đơn " + describeCategory(request.category())
-                + (discountAmount.signum() > 0 ? " (voucher -" + discountAmount + "đ)" : " (mock biller)");
+                + (discountAmount.signum() > 0 ? " (voucher -" + discountAmount + "đ)" : " (mock biller)")
+                + (platformFee.signum() > 0 ? " (phí dịch vụ " + formatVnd(platformFee) + ")" : "");
 
             debitResult = walletServiceClient.debit(
-                request.userId(), finalAmount,
+                request.userId(), charge,
                 request.category() + ":" + request.customerCode(),
                 note,
                 request.isStepUpConfirmed());
@@ -287,6 +303,7 @@ public class BillPaymentService {
         pendingPayment.setStatus(BillPaymentStatus.PAID);
         pendingPayment.setDiscountAmount(discountAmount);
         pendingPayment.setFinalAmount(finalAmount);
+            pendingPayment.setPlatformFee(platformFee);
         pendingPayment.setPaymentSource(PaymentSource.MAIN_WALLET);
         BillPayment saved;
         try {
@@ -295,7 +312,7 @@ public class BillPaymentService {
             try {
                 walletServiceClient.credit(
                     request.userId(),
-                    finalAmount,
+                    charge,
                     "REFUND",
                     request.category() + ":" + request.customerCode(),
                     "Hoàn tiền do lỗi lưu biên lai hoá đơn: " + e.getMessage()
@@ -317,7 +334,7 @@ public class BillPaymentService {
         return new BillPaymentReceiptDto(
             saved.getId(), saved.getUserId(), saved.getCategory(), saved.getCustomerCode(),
             saved.getAmount(), debitResult.balance(), saved.getCreatedAt(),
-            discountAmount, request.voucherId(), finalAmount, PaymentSource.MAIN_WALLET);
+            discountAmount, request.voucherId(), finalAmount, PaymentSource.MAIN_WALLET, platformFee, charge);
     }
 
     private void cleanupPendingPayment(BillPayment pendingPayment) {
@@ -338,6 +355,10 @@ public class BillPaymentService {
     // --- Issue #26: Auto-debit Mandates ---
 
     public AutoBillRegistrationDto registerAutoBill(RegisterAutoBillRequestDto req) {
+        if (req.category() == BillCategory.TUITION) {
+            // Issue #42 scope: one-off tuition payment only; the auto-debit paths do not charge the platform fee.
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Học phí chưa hỗ trợ thanh toán tự động, vui lòng thanh toán từng lần");
+        }
         Optional<AutoBillRegistration> existing = autoBillRegistrationRepository
             .findByUserIdAndCategoryAndCustomerCodeAndStatus(req.userId(), req.category(), req.customerCode(), AutoBillStatus.ACTIVE);
 
@@ -577,6 +598,10 @@ public class BillPaymentService {
         }
     }
 
+    private static String formatVnd(BigDecimal v) {
+        return String.format(Locale.GERMANY, "%,d", v.longValue()) + "đ";
+    }
+
     private String describeCategory(BillCategory category) {
         return switch (category) {
             case ELECTRICITY -> "điện";
@@ -585,6 +610,7 @@ public class BillPaymentService {
             case TV_CABLE -> "truyền hình cáp";
             case DIGITAL_SUBSCRIPTION, ENTERTAINMENT_STREAMING -> "dịch vụ số / giải trí";
             case APP_STORE_CODE -> "mã nạp ứng dụng";
+            case TUITION -> "học phí";
         };
     }
 
